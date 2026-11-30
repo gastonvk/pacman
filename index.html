@@ -32,27 +32,28 @@
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   #hud {
-    display: flex; align-items: center; gap: 6px;
-    padding: 8px 10px 6px;
+    display: flex; align-items: center; gap: 5px;
+    padding: 8px 8px 6px;
   }
   .stat { flex: 1; min-width: 0; text-align: center; }
-  .stat span { display: block; font-size: 10px; letter-spacing: .12em; color: var(--muted); font-weight: 700; }
+  .stat span { display: block; font-size: 10px; letter-spacing: .1em; color: var(--muted); font-weight: 700; }
   .stat b { display: block; font-size: 18px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.25; white-space: nowrap; }
   #sScore { color: var(--yellow); }
-  #sLives { display: flex; justify-content: center; gap: 3px; height: 22px; align-items: center; }
-  #sLives svg { width: 17px; height: 17px; }
-  .btns { display: flex; gap: 6px; }
+  #sLives { display: flex; justify-content: center; gap: 2px; height: 22px; align-items: center; }
+  #sLives svg { width: 16px; height: 16px; }
+  .btns { display: flex; gap: 5px; }
   .btns button {
-    width: 38px; height: 38px; border-radius: 12px;
+    width: 34px; height: 34px; border-radius: 11px;
     border: 1px solid rgba(176,77,255,.55); background: rgba(176,77,255,.12);
-    color: var(--text); font-size: 16px; font-weight: 900; padding: 0;
+    color: var(--text); font-size: 15px; font-weight: 900; padding: 0;
     display: grid; place-items: center; touch-action: manipulation;
   }
   .btns button:active { transform: scale(.92); background: rgba(176,77,255,.3); }
+  .btns button.off { opacity: .45; border-style: dashed; }
   #pwr { height: 6px; margin: 0 12px 6px; border-radius: 3px; background: rgba(255,59,59,.12); overflow: hidden; opacity: 0; transition: opacity .2s; }
   #pwr.on { opacity: 1; }
   #pwr i { display: block; height: 100%; width: 100%; transform-origin: left center; background: linear-gradient(90deg, #ff3b3b, #ff9a3b); border-radius: 3px; }
-  #pwr.flash i { animation: blink .25s steps(2) infinite; }
+  #pwr.flash i { animation: blink .5s ease-in-out infinite; }
   @keyframes blink { 50% { background: #fff; } }
   #stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; }
   #cv { display: block; }
@@ -86,6 +87,29 @@
   .card ul b { color: #fff; }
   @keyframes float { 50% { transform: translateY(-6px) rotate(-2deg); } }
   @keyframes pulse { 50% { opacity: .45; transform: scale(.97); } }
+
+  /* Cartel grande (combo / avisos): va sobre el HUD, nunca sobre el laberinto */
+  #banner {
+    position: absolute; left: 0; right: 0; top: env(safe-area-inset-top);
+    height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    pointer-events: none; opacity: 0; z-index: 5;
+    background: linear-gradient(180deg, rgba(11,6,20,.96) 60%, rgba(11,6,20,0));
+  }
+  #banner b {
+    font-size: 30px; font-weight: 900; line-height: 1; letter-spacing: .02em; color: var(--yellow);
+    text-shadow: 0 0 12px rgba(255,210,63,.7), 0 2px 0 #a0600a;
+  }
+  #banner small { font-size: 13px; font-weight: 800; color: #ffd6f0; margin-top: 3px; }
+  #banner.go { animation: bannerPop var(--dur, 1.6s) cubic-bezier(.2,1,.3,1) forwards; }
+  #banner.go b { animation: hue var(--dur, 1.6s) linear forwards; }
+  @keyframes bannerPop {
+    0% { opacity: 0; transform: scale(.4); }
+    14% { opacity: 1; transform: scale(1.12); }
+    24% { transform: scale(1); }
+    80% { opacity: 1; transform: none; }
+    100% { opacity: 0; transform: translateY(-6px); }
+  }
+  @keyframes hue { to { filter: hue-rotate(300deg); } }
 </style>
 </head>
 <body>
@@ -97,6 +121,7 @@
     <div class="stat"><span>VIDAS</span><b id="sLives"></b></div>
     <div class="btns">
       <button id="bPause" aria-label="Pausa">❚❚</button>
+      <button id="bFx" aria-label="Reducir efectos">✨</button>
       <button id="bMute" aria-label="Sonido">🔊</button>
     </div>
   </header>
@@ -106,12 +131,66 @@
     <div id="ov"></div>
   </main>
   <footer id="hint">Deslizá el dedo en cualquier parte para moverte</footer>
+  <div id="banner"><b></b><small></small></div>
 </div>
 
 <script>
 'use strict';
 (() => {
-// ---------- Constantes ----------
+// =====================================================================
+//  CONFIGURACIÓN DE EFECTOS ("game feel")
+//  Todos los valores ajustables están acá. Tiempos en segundos,
+//  tamaños en casillas (1 = una casilla), tonos de color en grados (0-360).
+// =====================================================================
+const FX = {
+  // Queso común: lo más chico de la jerarquía
+  cheese: {
+    ringDur: 0.16, ringFrom: 0.1, ringTo: 0.5, ringRgb: '255,226,110', ringAlpha: 0.9,
+    particles: 6, particleColor: '#ffd23f', particleSpeed: 70,
+  },
+  // Queso rojo (poder)
+  power: {
+    zoom: 0.12, zoomDur: 0.3,                       // zoom de impacto (12 %)
+    ringDur: 0.45, ringTo: 3.2, ringRgb: '255,60,60', ringAlpha: 0.7, // onda expansiva
+    particles: 18, particleColor: '#ff3b3b', particleSpeed: 140,
+    haloRgb: '255,40,40', haloSize: 2.5, haloPulse: 0.15, haloHz: 1.6, // halo del ratón
+  },
+  // Matar un gato
+  kill: {
+    hitstop: 0.045,                                  // congelado ≈ 3 cuadros a 60 fps
+    slowScale: 0.25, slowDur: 0.5,                   // cámara lenta al 25 %
+    shake: 0.3, shakeDecay: 16,                      // sacudida (casillas) y qué tan rápido se apaga
+    flashRgb: '255,255,255', flashAlpha: 0.4, flashSize: 2.6, flashDur: 0.2, // flash local, no pantalla completa
+    zoom: 0.05, zoomDur: 0.35,
+    particles: 22, particleColor: '#6f8cff', particleSpeed: 170,
+    ledWaveDur: 0.9,
+  },
+  // Combo (2+ gatos seguidos) o último gato que quedaba suelto
+  combo: {
+    slowDur: 1.0, zoom: 0.22, zoomDur: 0.6, partyDur: 2.2, textDur: 1.6, shake: 0.4,
+  },
+  // Perder una vida
+  die: { shake: 0.5, shakeDecay: 5 },
+  // Cámara lenta (general)
+  slowmo: {
+    easeOut: 0.3,          // último 30 % vuelve suave a velocidad normal
+    mouseMinScale: 0.6,    // el ratón nunca baja de 60 % de velocidad: sigue respondiendo
+    audioRate: 0.6,        // tono/velocidad del audio en cámara lenta
+    lowpassHz: 1400,       // filtro "bajo el agua" en cámara lenta
+  },
+  // Luces LED en el borde del escenario
+  led: {
+    spacing: 0.5, size: 0.95,
+    idleHue: 275, idleAlpha: 0.12,
+    dangerHue: 285, dangerDist: 4.5, dangerAlpha: 0.5, dangerHz: 1.1,
+    powerHue: 0, powerMin: 0.35, powerMax: 0.95, powerHz: 1.5, powerEndHz: 2.5,
+    waveWidth: 0.05, waveAfterglow: 0.35, waveHueSpeed: 300,
+    partyHueSpeed: 260, partyChase: 9,
+  },
+  maxParticles: 260,
+};
+
+// ---------- Constantes del juego ----------
 const COLS = 15, ROWS = 17;
 const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0], OPP = [2, 3, 0, 1];
 const ANG = [-Math.PI / 2, 0, Math.PI / 2, Math.PI];
@@ -126,11 +205,12 @@ const CAT_DEFS = [
   { kind: 'random', color: '#2fe0c8', rgb: '47,224,200',  speed: 0.90 }, // bastante al azar
   { kind: 'shy',    color: '#a8e05a', rgb: '168,224,90',  speed: 0.94 }, // persigue de lejos, se aleja de cerca
 ];
-const LS_REC = 'quesoFeroz.record', LS_MUTE = 'quesoFeroz.muted';
+const LS_REC = 'quesoFeroz.record', LS_MUTE = 'quesoFeroz.muted', LS_FX = 'quesoFeroz.reduceFx';
 
 const $ = id => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d');
 const stage = $('stage'), ov = $('ov'), pwr = $('pwr'), pwrBar = pwr.firstElementChild;
+const banner = $('banner');
 
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -143,12 +223,22 @@ const G = {
   state: 'title', prev: null, level: 1, score: 0, lives: 3,
   record: parseInt(lsGet(LS_REC) || '0', 10) || 0,
   cheeseLeft: 0, powerT: 0, combo: 0, readyT: 0, dieT: 0, clearT: 0,
-  shakeT: 0, freezeT: 0, time: 0, speedF: 1, overT: 0,
+  time: 0, rt: 0, speedF: 1, overT: 0,
+};
+// Estado de los efectos
+const savedFx = lsGet(LS_FX);
+const S = {
+  reduced: savedFx === null ? !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) : savedFx === '1',
+  hitstop: 0, slowT: 0, slowDur: 1, ts: 1,
+  shake: 0, shakeDecay: 10,
+  zoomT: 0, zoomDur: 1, zoomAmp: 0, zx: 0, zy: 0,
+  waveT: 0, waveDur: 1, waveP: 0,
+  partyT: 0, partyDur: 1,
 };
 const mouse = { x: 0, y: 0, dir: -1, face: 3, prog: 0, queued: -1, rx: 0, ry: 0 };
 let cats = [];
 let homes = [];
-const particles = [], floats = [];
+const particles = [], floats = [], rings = [];
 
 // ---------- Laberinto ----------
 const idx = (x, y) => y * COLS + x;
@@ -173,7 +263,6 @@ function genMaze() {
   for (let tries = 0; tries < 200; tries++) {
     const g = new Uint8Array(COLS * ROWS).fill(1);
     const setM = (x, y, v) => { g[idx(x, y)] = v; g[idx(COLS - 1 - x, y)] = v; };
-    // Recorrido aleatorio en la mitad izquierda (salas en coordenadas impares, x <= 7)
     const sx = 1 + 2 * rnd(4), sy = 1 + 2 * rnd(8);
     const seen = new Set([idx(sx, sy)]);
     const stack = [[sx, sy]];
@@ -191,7 +280,6 @@ function genMaze() {
       seen.add(idx(nx, ny)); stack.push([nx, ny]);
     }
     const openCount = (x, y) => { let n = 0; for (let d = 0; d < 4; d++) if (g[idx(x + DX[d], y + DY[d])] === 0) n++; return n; };
-    // Quitar callejones sin salida (lazos) y agregar algunos atajos, siempre en espejo
     for (let y = 1; y < ROWS - 1; y += 2) for (let x = 1; x <= 7; x += 2) {
       if (openCount(x, y) > 1) continue;
       const c = [];
@@ -202,10 +290,9 @@ function genMaze() {
       if (c.length) { const d = c[rnd(c.length)]; setM(x + DX[d], y + DY[d], 0); }
     }
     for (let y = 1; y < ROWS - 1; y++) for (let x = 1; x <= 7; x++) {
-      if ((x + y) % 2 === 0 || g[idx(x, y)] === 0) continue; // sólo paredes entre dos salas
+      if ((x + y) % 2 === 0 || g[idx(x, y)] === 0) continue;
       if (Math.random() < 0.1) setM(x, y, 0);
     }
-    // Validaciones: todo conectado (BFS) y sin callejones
     walls = g;
     const dist = bfs(MOUSE_START.x, MOUSE_START.y);
     let ok = true;
@@ -259,7 +346,8 @@ function buildLevel() {
 function resetPositions() {
   Object.assign(mouse, { x: MOUSE_START.x, y: MOUSE_START.y, dir: -1, face: 3, prog: 0, queued: -1, rx: MOUSE_START.x, ry: MOUSE_START.y });
   cats.forEach((c, i) => Object.assign(c, { x: c.home.x, y: c.home.y, dir: -1, face: 2, prog: 0, mode: 'wait', fright: false, waitT: i * 1.8, rx: c.home.x, ry: c.home.y }));
-  G.powerT = 0; G.combo = 0; G.freezeT = 0;
+  G.powerT = 0; G.combo = 0;
+  clearTimeFx();
 }
 
 function newGame() {
@@ -277,12 +365,9 @@ function setPos(e) { const d = e.dir; e.rx = d < 0 ? e.x : e.x + DX[d] * e.prog;
 
 function updateMouse(dt) {
   const m = mouse, q = m.queued;
-  // Giro en U inmediato
   if (q >= 0 && m.dir >= 0 && q === OPP[m.dir] && m.prog > 0) {
     m.x += DX[m.dir]; m.y += DY[m.dir]; m.prog = 1 - m.prog; m.dir = q; m.face = q; m.queued = -1;
-  }
-  // Tolerancia en esquinas: si recién salió de una casilla, deja doblar
-  else if (q >= 0 && m.dir >= 0 && q !== m.dir && m.prog > 0 && m.prog < 0.2 && isOpen(m.x + DX[q], m.y + DY[q])) {
+  } else if (q >= 0 && m.dir >= 0 && q !== m.dir && m.prog > 0 && m.prog < 0.2 && isOpen(m.x + DX[q], m.y + DY[q])) {
     m.prog = 0; m.dir = q; m.face = q; m.queued = -1;
   }
   let move = 6 * G.speedF * dt, guard = 0;
@@ -372,7 +457,7 @@ function reverseCat(c) {
 // ---------- Reglas ----------
 function addScore(n) {
   G.score += n;
-  if (G.score > G.record) { G.record = G.score; }
+  if (G.score > G.record) G.record = G.score;
   updateHud();
 }
 
@@ -380,14 +465,13 @@ function eatAt(x, y) {
   const i = idx(x, y), v = cheese[i];
   if (!v) return;
   cheese[i] = 0; G.cheeseLeft--;
-  if (v === 1) { addScore(10); Snd.eat(); burst(x, y, '#ffd23f', 6, 70); }
-  else { addScore(50); startPower(); burst(x, y, '#ff3b3b', 18, 140); }
+  if (v === 1) { addScore(10); fxCheese(x, y); }
+  else { addScore(50); startPower(); fxPower(x, y); }
   if (G.cheeseLeft <= 0) levelClear();
 }
 
 function startPower() {
   G.powerT = POWER_TIME; G.combo = 0;
-  Snd.power();
   for (const c of cats) if (c.mode !== 'eyes') { if (!c.fright) reverseCat(c); c.fright = true; }
 }
 
@@ -403,11 +487,9 @@ function checkCollisions() {
       G.combo++;
       addScore(pts);
       c.mode = 'eyes'; c.fright = false;
-      Snd.eatCat(G.combo);
-      burst(c.rx, c.ry, '#6f8cff', 22, 170);
-      burst(c.rx, c.ry, '#ffffff', 8, 120);
-      floats.push({ x: (c.rx + 0.5) * T, y: (c.ry + 0.5) * T, text: String(pts), t: 0 });
-      G.freezeT = 0.25;
+      let active = 0;
+      for (const o of cats) if (o.mode !== 'eyes') active++;
+      fxKill(c, pts, G.combo >= 2 || active === 0, active === 0);
     } else {
       die(); return;
     }
@@ -415,8 +497,10 @@ function checkCollisions() {
 }
 
 function die() {
-  G.state = 'dying'; G.dieT = 1.4; G.shakeT = 0.5;
+  G.state = 'dying'; G.dieT = 1.4;
   endPower(); updatePowerBar();
+  clearTimeFx();
+  shake(FX.die.shake, FX.die.shakeDecay);
   Snd.die();
   burst(mouse.rx, mouse.ry, '#d8d8e8', 26, 160);
   if (navigator.vibrate) navigator.vibrate(120);
@@ -432,8 +516,10 @@ function afterDeath() {
 function levelClear() {
   G.state = 'clear'; G.clearT = 2.6;
   endPower(); updatePowerBar();
+  clearTimeFx();
   Snd.win();
   lsSet(LS_REC, String(G.record));
+  S.partyT = S.partyDur = FX.combo.partyDur;
   for (let k = 0; k < 4; k++) burst(mouse.rx, mouse.ry, ['#ffd23f', '#ff4fa3', '#2fe0c8', '#b04dff'][k], 14, 200);
   showOverlay(`<h2>¡Nivel ${G.level} superado!</h2><p>Puntos: <span class="big">${G.score}</span></p><p>Se viene un laberinto nuevo… y más rápido.</p>`);
 }
@@ -469,6 +555,87 @@ function resume() {
   hideOverlay();
 }
 
+// =====================================================================
+//  EFECTOS: jerarquía de intensidad
+// =====================================================================
+function shake(amount, decay) {
+  if (S.reduced) return;
+  if (amount >= S.shake) { S.shake = amount; S.shakeDecay = decay; }
+}
+function zoomPunch(amp, dur, tx, ty) {
+  if (S.reduced) return;
+  if (S.zoomT > 0 && S.zoomAmp > amp) return; // no pisar un zoom más fuerte
+  S.zoomAmp = amp; S.zoomDur = S.zoomT = dur;
+  S.zx = (tx + 0.5) * T; S.zy = (ty + 0.5) * T;
+}
+function slowMo(dur) {
+  if (S.reduced) return;
+  if (S.slowT > dur) return;
+  S.slowT = S.slowDur = dur;
+}
+function hitstop(t) { if (!S.reduced) S.hitstop = Math.max(S.hitstop, t); }
+function ring(tx, ty, rgb, alpha, from, to, dur, fill) {
+  if (rings.length > 24) return;
+  rings.push({ x: (tx + 0.5) * T, y: (ty + 0.5) * T, rgb, alpha, from: from * T, to: to * T, t: 0, dur, fill });
+}
+function clearTimeFx() { S.hitstop = 0; S.slowT = 0; S.ts = 1; S.zoomT = 0; }
+
+function fxCheese(x, y) {
+  const c = FX.cheese;
+  ring(x, y, c.ringRgb, c.ringAlpha, c.ringFrom, c.ringTo, c.ringDur, false);
+  burst(x, y, c.particleColor, c.particles, c.particleSpeed);
+  Snd.eat();
+}
+
+function fxPower(x, y) {
+  const p = FX.power;
+  zoomPunch(p.zoom, p.zoomDur, x, y);
+  ring(x, y, p.ringRgb, p.ringAlpha, 0.3, p.ringTo, p.ringDur, false);
+  burst(x, y, p.particleColor, p.particles, p.particleSpeed);
+  Snd.power();
+}
+
+function fxKill(c, pts, big, allDown) {
+  const k = FX.kill, cb = FX.combo;
+  hitstop(k.hitstop);
+  slowMo(big ? cb.slowDur : k.slowDur);
+  shake(big ? cb.shake : k.shake, k.shakeDecay);
+  zoomPunch(big ? cb.zoom : k.zoom, big ? cb.zoomDur : k.zoomDur, c.rx, c.ry);
+  if (!S.reduced) ring(c.rx, c.ry, k.flashRgb, k.flashAlpha, k.flashSize * 0.5, k.flashSize, k.flashDur, true); // flash local leve
+  burst(c.rx, c.ry, k.particleColor, k.particles, k.particleSpeed);
+  burst(c.rx, c.ry, '#ffffff', 8, 120);
+  floats.push({ x: (c.rx + 0.5) * T, y: (c.ry + 0.5) * T, text: String(pts), t: 0 });
+  // ola de LEDs arcoíris desde el punto del borde más cercano
+  S.waveT = S.waveDur = k.ledWaveDur;
+  S.waveP = nearestLedParam((c.rx + 0.5) * T, (c.ry + 0.5) * T);
+  if (big) {
+    S.partyT = S.partyDur = cb.partyDur;
+    showBanner(G.combo >= 2 ? `¡COMBO x${G.combo}!` : '¡ÚLTIMO GATO!', allDown ? '¡No queda ningún gato suelto!' : `+${pts}`, cb.textDur);
+    for (const col of ['#ffd23f', '#ff4fa3', '#2fe0c8']) burst(c.rx, c.ry, col, 10, 200);
+  }
+  // el audio se escucha ya con el tono de la cámara lenta
+  if (!S.reduced) Snd.rate = FX.slowmo.audioRate;
+  big ? Snd.combo(G.combo) : Snd.eatCat(G.combo);
+  if (navigator.vibrate) navigator.vibrate(big ? [30, 40, 60] : 25);
+}
+
+function showBanner(title, sub, dur) {
+  banner.firstElementChild.textContent = title;
+  banner.lastElementChild.textContent = sub || '';
+  banner.style.setProperty('--dur', dur + 's');
+  banner.classList.remove('go'); void banner.offsetWidth; banner.classList.add('go');
+}
+
+// Escala de tiempo: congelado → cámara lenta → vuelve suave a normal
+function updateTimeScale(rdt) {
+  if (S.hitstop > 0) { S.hitstop -= rdt; S.ts = 0; return; }
+  if (S.slowT > 0) {
+    S.slowT -= rdt;
+    const k = Math.max(0, S.slowT / S.slowDur), e = FX.slowmo.easeOut, s = FX.kill.slowScale;
+    S.ts = k >= e ? s : s + (1 - s) * (1 - k / e);
+  } else S.ts = 1;
+}
+
 // ---------- Entrada ----------
 function inputDir(d) {
   if (G.state === 'play' || G.state === 'ready') mouse.queued = d;
@@ -493,8 +660,8 @@ document.addEventListener('touchmove', e => {
   let d = -1;
   if (ax > ay * 1.4) d = dx > 0 ? 1 : 3;
   else if (ay > ax * 1.4) d = dy > 0 ? 2 : 0;
-  if (d >= 0) inputDir(d);       // los diagonales se descartan
-  touch.x = t.clientX; touch.y = t.clientY; // nuevo punto de partida: se pueden encadenar giros sin soltar
+  if (d >= 0) inputDir(d);
+  touch.x = t.clientX; touch.y = t.clientY;
 }, { passive: false });
 
 document.addEventListener('touchend', e => { Snd.unlock(); if (touch) for (const t of e.changedTouches) if (t.identifier === touch.id) touch = null; }, { passive: true });
@@ -508,6 +675,7 @@ document.addEventListener('keydown', e => {
   if (e.key in KEYS) { e.preventDefault(); inputDir(KEYS[e.key]); return; }
   if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') { G.state === 'paused' ? resume() : pause(); return; }
   if (e.key === 'm' || e.key === 'M') { toggleMute(); return; }
+  if (e.key === 'r' || e.key === 'R') { toggleFx(); return; }
   if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); tapOverlay(); }
 });
 
@@ -521,11 +689,29 @@ ov.addEventListener('pointerup', tapOverlay);
 
 $('bPause').addEventListener('pointerup', e => { e.stopPropagation(); Snd.unlock(); G.state === 'paused' ? resume() : pause(); });
 $('bMute').addEventListener('pointerup', e => { e.stopPropagation(); Snd.unlock(); toggleMute(); });
+$('bFx').addEventListener('pointerup', e => { e.stopPropagation(); Snd.unlock(); toggleFx(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 
-// ---------- Sonido (Web Audio) ----------
+function toggleFx() {
+  S.reduced = !S.reduced;
+  lsSet(LS_FX, S.reduced ? '1' : '0');
+  if (S.reduced) { clearTimeFx(); S.shake = 0; rings.length = 0; }
+  syncFxButton();
+  Snd.toggle();
+  showBanner(S.reduced ? 'Efectos reducidos' : 'Efectos completos', S.reduced ? 'Sin sacudidas, flashes ni cámara lenta' : '', 1.4);
+}
+function syncFxButton() {
+  const b = $('bFx');
+  b.classList.toggle('off', S.reduced);
+  b.setAttribute('aria-pressed', S.reduced ? 'true' : 'false');
+}
+
+// =====================================================================
+//  SONIDO (Web Audio): un sonido por evento; en cámara lenta baja tono y velocidad
+// =====================================================================
 const Snd = {
-  ac: null, out: null, muted: lsGet(LS_MUTE) === '1', eatFlip: false, lastEat: 0,
+  ac: null, out: null, lp: null, muted: lsGet(LS_MUTE) === '1', eatFlip: false, lastEat: 0,
+  rate: 1, lpOn: false,
   unlock() {
     if (!this.ac) {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -533,15 +719,19 @@ const Snd = {
       this.ac = new AC();
       this.out = this.ac.createGain();
       this.out.gain.value = this.muted ? 0 : 0.32;
-      this.out.connect(this.ac.destination);
-      // buffer silencioso para destrabar iOS
+      this.lp = this.ac.createBiquadFilter();
+      this.lp.type = 'lowpass'; this.lp.frequency.value = 18000;
+      this.out.connect(this.lp); this.lp.connect(this.ac.destination);
       const b = this.ac.createBuffer(1, 1, 22050), s = this.ac.createBufferSource();
       s.buffer = b; s.connect(this.ac.destination); s.start(0);
     }
     if (this.ac.state === 'suspended') this.ac.resume();
   },
+  // tono y duración afectados por la cámara lenta
   tone(f, dur, type = 'square', vol = 0.25, to = 0, delay = 0) {
     if (!this.ac || this.muted) return;
+    const r = this.rate;
+    f *= r; to *= r; dur /= r; delay /= r;
     const t = this.ac.currentTime + delay;
     const o = this.ac.createOscillator(), g = this.ac.createGain();
     o.type = type; o.frequency.setValueAtTime(f, t);
@@ -552,19 +742,48 @@ const Snd = {
     o.connect(g); g.connect(this.out);
     o.start(t); o.stop(t + dur + 0.03);
   },
-  eat() {
+  // se llama cada cuadro con la escala de tiempo actual
+  setSlow(ts) {
+    const s = FX.kill.slowScale, a = FX.slowmo.audioRate;
+    const amt = Math.min(1, Math.max(0, (1 - ts) / (1 - s)));
+    this.rate = 1 - (1 - a) * amt;
+    const on = amt > 0.05;
+    if (this.ac && on !== this.lpOn) {
+      this.lpOn = on;
+      this.lp.frequency.setTargetAtTime(on ? FX.slowmo.lowpassHz : 18000, this.ac.currentTime, on ? 0.03 : 0.15);
+    }
+  },
+  eat() { // queso común: corto y agudo
     if (!this.ac) return;
     const now = this.ac.currentTime;
     if (now - this.lastEat < 0.05) return;
     this.lastEat = now;
     this.eatFlip = !this.eatFlip;
-    this.tone(this.eatFlip ? 740 : 880, 0.07, 'triangle', 0.3, this.eatFlip ? 980 : 620);
+    this.tone(this.eatFlip ? 740 : 880, 0.06, 'triangle', 0.26, this.eatFlip ? 980 : 620);
   },
-  power() { this.tone(180, 0.45, 'sawtooth', 0.18, 900); this.tone(360, 0.45, 'square', 0.1, 1400, 0.05); },
-  eatCat(n) { const base = 440 * Math.pow(1.25, n - 1); [1, 1.25, 1.5, 2].forEach((m, k) => this.tone(base * m, 0.09, 'square', 0.2, 0, k * 0.055)); },
+  power() { // queso rojo: barrido grave + golpe
+    this.tone(90, 0.25, 'sine', 0.4, 45);
+    this.tone(180, 0.45, 'sawtooth', 0.16, 900);
+    this.tone(360, 0.45, 'square', 0.08, 1400, 0.05);
+  },
+  powerEnd() { this.tone(660, 0.3, 'triangle', 0.18, 330); },
+  eatCat(n) { // gato: golpe + arpegio
+    this.tone(120, 0.18, 'sine', 0.45, 50);
+    const base = 440 * Math.pow(1.2, n - 1);
+    [1, 1.25, 1.5, 2].forEach((m, k) => this.tone(base * m, 0.09, 'square', 0.18, 0, 0.03 + k * 0.055));
+  },
+  combo(n) { // combo / último gato: fanfarria
+    this.tone(110, 0.3, 'sine', 0.5, 40);
+    const base = 392 * Math.pow(1.12, n - 2);
+    [1, 1.25, 1.5, 2, 2.5, 3].forEach((m, k) => {
+      this.tone(base * m, 0.12, 'square', 0.16, 0, 0.04 + k * 0.07);
+      this.tone(base * m * 1.005, 0.12, 'sawtooth', 0.06, 0, 0.04 + k * 0.07);
+    });
+  },
   die() { this.tone(700, 1.0, 'sawtooth', 0.22, 60); this.tone(520, 0.9, 'square', 0.1, 50, 0.08); },
   win() { [523, 659, 784, 1047, 784, 1047].forEach((f, k) => this.tone(f, 0.16, 'square', 0.18, 0, k * 0.12)); },
   ready() { [392, 523, 659].forEach((f, k) => this.tone(f, 0.1, 'triangle', 0.2, 0, k * 0.1)); },
+  toggle() { this.tone(520, 0.06, 'triangle', 0.18, 780); },
 };
 
 function toggleMute() {
@@ -574,24 +793,31 @@ function toggleMute() {
   $('bMute').textContent = Snd.muted ? '🔇' : '🔊';
 }
 
-// ---------- Efectos ----------
+// ---------- Partículas y textos ----------
 function burst(tx, ty, color, n, spd) {
   const cx = (tx + 0.5) * T, cy = (ty + 0.5) * T;
-  for (let k = 0; k < n && particles.length < 300; k++) {
+  for (let k = 0; k < n && particles.length < FX.maxParticles; k++) {
     const a = Math.random() * TAU, s = spd * (0.35 + Math.random() * 0.75) * T / 24;
     const life = 0.35 + Math.random() * 0.45;
     particles.push({ x: cx, y: cy, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life, max: life, color, size: T * (0.06 + Math.random() * 0.07) });
   }
 }
 
-function updateFx(dt) {
+function updateFx(dt, rdt) {
   for (let k = particles.length - 1; k >= 0; k--) {
     const p = particles[k];
     p.life -= dt;
     if (p.life <= 0) { particles[k] = particles[particles.length - 1]; particles.pop(); continue; }
-    p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.93; p.vy *= 0.93;
+    const damp = Math.pow(0.93, dt * 60);
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= damp; p.vy *= damp;
   }
   for (let k = floats.length - 1; k >= 0; k--) { floats[k].t += dt; if (floats[k].t > 1.1) floats.splice(k, 1); }
+  for (let k = rings.length - 1; k >= 0; k--) { rings[k].t += rdt; if (rings[k].t >= rings[k].dur) rings.splice(k, 1); }
+  // efectos de cámara y LEDs: siempre en tiempo real
+  if (S.shake > 0) { S.shake *= Math.exp(-S.shakeDecay * rdt); if (S.shake < 0.01) S.shake = 0; }
+  if (S.zoomT > 0) S.zoomT -= rdt;
+  if (S.waveT > 0) S.waveT -= rdt;
+  if (S.partyT > 0) S.partyT -= rdt;
 }
 
 // ---------- HUD / overlays ----------
@@ -618,10 +844,14 @@ function updatePowerBar() {
   if (on) pwrBar.style.transform = `scaleX(${(G.powerT / POWER_TIME).toFixed(4)})`;
 }
 
-// ---------- Render ----------
+// =====================================================================
+//  RENDER
+// =====================================================================
 let wallCv = document.createElement('canvas');
 let cheeseSpr = null, powerSpr = null;
 const glowCache = {};
+const ledSpr = [];                 // un sprite por tono (cada 10°)
+let ledN = 0, ledX = null, ledY = null;
 
 function glow(rgb) {
   if (glowCache[rgb]) return glowCache[rgb];
@@ -632,6 +862,40 @@ function glow(rgb) {
   return (glowCache[rgb] = c);
 }
 
+function buildLedSprites() {
+  for (let h = 0; h < 36; h++) {
+    const c = document.createElement('canvas'); c.width = c.height = 32;
+    const g = c.getContext('2d'), gr = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+    gr.addColorStop(0, `hsla(${h * 10},100%,92%,1)`);
+    gr.addColorStop(0.16, `hsla(${h * 10},100%,62%,1)`);
+    gr.addColorStop(0.4, `hsla(${h * 10},100%,55%,.35)`);
+    gr.addColorStop(1, `hsla(${h * 10},100%,50%,0)`);
+    g.fillStyle = gr; g.fillRect(0, 0, 32, 32);
+    ledSpr[h] = c;
+  }
+}
+
+// LEDs sobre el tubo exterior del laberinto (ahí nunca hay enemigos)
+function buildLeds() {
+  const w = W - T, h = H - T, L = 2 * (w + h);
+  ledN = Math.max(8, Math.round(L / (FX.led.spacing * T)));
+  ledX = new Float32Array(ledN); ledY = new Float32Array(ledN);
+  for (let i = 0; i < ledN; i++) {
+    let s = i / ledN * L, x, y;
+    if (s < w) { x = s; y = 0; }
+    else if ((s -= w) < h) { x = w; y = s; }
+    else if ((s -= h) < w) { x = w - s; y = h; }
+    else { s -= w; x = 0; y = h - s; }
+    ledX[i] = x + T / 2; ledY[i] = y + T / 2;
+  }
+}
+
+function nearestLedParam(px, py) {
+  let best = 0, bd = 1e12;
+  for (let i = 0; i < ledN; i++) { const d = (ledX[i] - px) ** 2 + (ledY[i] - py) ** 2; if (d < bd) { bd = d; best = i; } }
+  return best / ledN;
+}
+
 function resize() {
   DPR = Math.min(2, window.devicePixelRatio || 1);
   const r = stage.getBoundingClientRect();
@@ -640,11 +904,11 @@ function resize() {
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   cv.style.width = W + 'px'; cv.style.height = H + 'px';
   buildSprites();
+  buildLeds();
   renderWalls();
 }
 
 function buildSprites() {
-  // queso normal
   let s = Math.ceil(T * 0.5 * DPR);
   cheeseSpr = document.createElement('canvas'); cheeseSpr.width = cheeseSpr.height = s;
   let g = cheeseSpr.getContext('2d');
@@ -653,7 +917,6 @@ function buildSprites() {
   g.beginPath(); g.moveTo(0.12, 0.78); g.lineTo(0.88, 0.78); g.lineTo(0.88, 0.5); g.lineTo(0.15, 0.3); g.closePath(); g.fill(); g.stroke();
   g.fillStyle = '#e0a800';
   g.beginPath(); g.arc(0.45, 0.6, 0.08, 0, TAU); g.arc(0.72, 0.64, 0.055, 0, TAU); g.fill();
-  // queso de poder (rojo, con brillo)
   s = Math.ceil(T * 1.2 * DPR);
   powerSpr = document.createElement('canvas'); powerSpr.width = powerSpr.height = s;
   g = powerSpr.getContext('2d');
@@ -700,58 +963,101 @@ function drawCheese() {
   }
 }
 
+// Destellos y ondas (se dibujan DEBAJO de los gatos)
+function drawRings() {
+  for (const r of rings) {
+    const k = r.t / r.dur, e = 1 - (1 - k) * (1 - k);
+    const rad = r.from + (r.to - r.from) * e;
+    if (r.fill) {
+      ctx.globalAlpha = r.alpha * (1 - k);
+      ctx.drawImage(glow(r.rgb), r.x - rad, r.y - rad, rad * 2, rad * 2);
+    } else {
+      ctx.globalAlpha = r.alpha * (1 - k);
+      ctx.strokeStyle = `rgb(${r.rgb})`;
+      ctx.lineWidth = T * 0.09 * (1 - k * 0.6);
+      ctx.beginPath(); ctx.arc(r.x, r.y, rad, 0, TAU); ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha = p.life / p.max;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawFloats() {
+  if (!floats.length) return;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `900 ${Math.round(T * 0.6)}px ui-rounded, -apple-system, system-ui, sans-serif`;
+  for (const f of floats) {
+    const k = f.t / 1.1;
+    ctx.globalAlpha = 1 - k * k;
+    ctx.fillStyle = '#8fe9ff';
+    ctx.fillText(f.text, f.x, f.y - k * T * 1.3);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// Halo rojo del modo feroz (debajo de los gatos para no taparlos)
+function drawMouseHalo() {
+  if (G.powerT <= 0 || (G.state !== 'play' && G.state !== 'ready')) return;
+  const p = FX.power, cx = (mouse.rx + 0.5) * T, cy = (mouse.ry + 0.5) * T;
+  const beat = Math.sin(G.rt * TAU * p.haloHz);
+  const s = T * p.haloSize * (1 + p.haloPulse * beat);
+  ctx.drawImage(glow(p.haloRgb), cx - s / 2, cy - s / 2, s, s);
+  ctx.globalAlpha = 0.35 + 0.2 * beat;
+  ctx.strokeStyle = `rgb(${p.haloRgb})`;
+  ctx.lineWidth = T * 0.05;
+  ctx.beginPath(); ctx.arc(cx, cy, T * (0.6 + 0.06 * beat), 0, TAU); ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
 function drawMouse() {
   const m = mouse, cx = (m.rx + 0.5) * T, cy = (m.ry + 0.5) * T;
   const fer = G.powerT > 0;
   let sc = 1, spin = 0;
   if (G.state === 'dying') { const k = Math.max(0, (G.dieT - 0.3) / 1.1); sc = k; spin = (1 - k) * 12; if (k <= 0) return; }
   if (G.state === 'clear') sc = 1 + 0.08 * Math.sin(G.time * 12);
-  if (fer) {
-    const s = T * (2.3 + 0.25 * Math.sin(G.time * 12));
-    ctx.drawImage(glow('255,40,40'), cx - s / 2, cy - s / 2, s, s);
-  }
   const body = fer ? '#ff4d4d' : '#c9c9d8', inner = fer ? '#8f1010' : '#ff9fbf';
   const moving = m.dir >= 0 && G.state === 'play';
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(ANG[m.face] + spin);
   ctx.scale(sc * T, sc * T);
-  // cola
   const w = Math.sin(G.time * (moving ? 18 : 6)) * (moving ? 0.2 : 0.1);
   ctx.lineCap = 'round'; ctx.lineWidth = 0.06; ctx.strokeStyle = fer ? '#ff8a8a' : '#ff9fbf';
   ctx.beginPath(); ctx.moveTo(-0.26, 0); ctx.quadraticCurveTo(-0.5, w, -0.7, -w * 0.7); ctx.stroke();
-  // cuerpo + cabeza
   ctx.fillStyle = body;
   ctx.beginPath(); ctx.ellipse(-0.05, 0, 0.29, 0.23, 0, 0, TAU); ctx.fill();
   ctx.beginPath(); ctx.ellipse(0.17, 0, 0.19, 0.17, 0, 0, TAU); ctx.fill();
   ctx.beginPath(); ctx.moveTo(0.24, -0.12); ctx.lineTo(0.42, 0); ctx.lineTo(0.24, 0.12); ctx.closePath(); ctx.fill();
-  // orejas
   for (let s = -1; s <= 1; s += 2) {
     ctx.fillStyle = body; ctx.beginPath(); ctx.arc(0.08, s * 0.2, 0.12, 0, TAU); ctx.fill();
     ctx.fillStyle = inner; ctx.beginPath(); ctx.arc(0.085, s * 0.205, 0.065, 0, TAU); ctx.fill();
   }
-  // ojos
   ctx.fillStyle = '#121018';
   ctx.beginPath(); ctx.arc(0.27, -0.075, 0.038, 0, TAU); ctx.arc(0.27, 0.075, 0.038, 0, TAU); ctx.fill();
   ctx.fillStyle = '#fff';
   ctx.beginPath(); ctx.arc(0.283, -0.085, 0.013, 0, TAU); ctx.arc(0.283, 0.065, 0.013, 0, TAU); ctx.fill();
-  if (fer) { // cejas enojadas
+  if (fer) {
     ctx.strokeStyle = '#3a0000'; ctx.lineWidth = 0.04;
     ctx.beginPath(); ctx.moveTo(0.2, -0.15); ctx.lineTo(0.32, -0.055); ctx.moveTo(0.2, 0.15); ctx.lineTo(0.32, 0.055); ctx.stroke();
   }
-  // bigotes
   ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 0.015;
   ctx.beginPath();
   ctx.moveTo(0.37, -0.03); ctx.lineTo(0.47, -0.16); ctx.moveTo(0.37, 0.03); ctx.lineTo(0.47, 0.16);
   ctx.moveTo(0.37, -0.02); ctx.lineTo(0.5, -0.07); ctx.moveTo(0.37, 0.02); ctx.lineTo(0.5, 0.07);
   ctx.stroke();
-  // nariz
   ctx.fillStyle = '#ff6fa5'; ctx.beginPath(); ctx.arc(0.42, 0, 0.05, 0, TAU); ctx.fill();
   ctx.restore();
 
-  // flechita del giro guardado
   if (m.queued >= 0 && (G.state === 'play' || G.state === 'ready')) {
-    const q = m.queued, a = 0.45 + 0.55 * Math.abs(Math.sin(G.time * 9));
+    const q = m.queued, a = 0.45 + 0.55 * Math.abs(Math.sin(G.rt * 9));
     ctx.save();
     ctx.globalAlpha = a;
     ctx.translate(cx + DX[q] * T * 0.78, cy + DY[q] * T * 0.78);
@@ -774,14 +1080,12 @@ function drawCat(c) {
   ctx.translate(cx, cy + bob * T);
   ctx.scale(T, T);
   if (col) {
-    // cola
     ctx.strokeStyle = col; ctx.lineWidth = 0.07; ctx.lineCap = 'round';
     const tw = Math.sin(G.time * 6 + c.i) * 0.08;
     ctx.beginPath(); ctx.moveTo(0.2, 0.25); ctx.quadraticCurveTo(0.44, 0.22, 0.4 + tw, -0.04); ctx.stroke();
     ctx.fillStyle = col;
     ctx.beginPath(); ctx.ellipse(0, 0.17, 0.26, 0.19, 0, 0, TAU); ctx.fill();
     ctx.beginPath(); ctx.arc(0, -0.06, 0.27, 0, TAU); ctx.fill();
-    // orejas puntiagudas
     ctx.beginPath();
     ctx.moveTo(-0.27, -0.1); ctx.lineTo(-0.23, -0.46); ctx.lineTo(-0.03, -0.29);
     ctx.moveTo(0.27, -0.1); ctx.lineTo(0.23, -0.46); ctx.lineTo(0.03, -0.29);
@@ -793,7 +1097,6 @@ function drawCat(c) {
     ctx.fill();
   }
   if (c.fright && !eyes) {
-    // asustado: ojitos y boca temblorosa
     ctx.fillStyle = flash ? '#ff3b3b' : '#fff';
     ctx.beginPath(); ctx.arc(-0.1, -0.1, 0.045, 0, TAU); ctx.arc(0.1, -0.1, 0.045, 0, TAU); ctx.fill();
     ctx.strokeStyle = flash ? '#ff3b3b' : '#fff'; ctx.lineWidth = 0.035;
@@ -817,29 +1120,64 @@ function drawCat(c) {
   ctx.restore();
 }
 
-function drawFx() {
-  for (const p of particles) {
-    ctx.globalAlpha = p.life / p.max;
-    ctx.fillStyle = p.color;
-    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+// ---------- Luces LED ----------
+function catDanger() {
+  if (G.powerT > 0 || G.state !== 'play') return 0;
+  let best = 1e9;
+  for (const c of cats) {
+    if (c.mode !== 'normal' || c.fright) continue;
+    const d = (c.rx - mouse.rx) ** 2 + (c.ry - mouse.ry) ** 2;
+    if (d < best) best = d;
+  }
+  const d = Math.sqrt(best), r = FX.led.dangerDist;
+  return d < r ? 1 - d / r : 0;
+}
+
+function drawLeds() {
+  if (!ledN) return;
+  const L = FX.led, t = G.rt, N = ledN;
+  // estado base
+  let baseHue = L.idleHue, baseB = L.idleAlpha;
+  if (G.powerT > 0 && G.state !== 'dying') {
+    const hz = G.powerT < FLASH_TIME ? L.powerEndHz : L.powerHz;
+    baseHue = L.powerHue;
+    baseB = L.powerMin + (L.powerMax - L.powerMin) * (0.5 + 0.5 * Math.sin(t * TAU * hz));
+  } else {
+    const dg = catDanger();
+    if (dg > 0) { baseHue = L.dangerHue; baseB = Math.max(L.idleAlpha, L.dangerAlpha * dg * (0.7 + 0.3 * Math.sin(t * TAU * L.dangerHz))); }
+  }
+  const waveOn = S.waveT > 0, partyOn = S.partyT > 0;
+  const wk = waveOn ? 1 - S.waveT / S.waveDur : 0;
+  const pk = partyOn ? Math.min(1, S.partyT / 0.4) : 0;   // la fiesta se apaga suave al final
+  const front = wk * 0.5;
+  const baseSpr = ledSpr[((Math.round(baseHue / 10) % 36) + 36) % 36];
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < N; i++) {
+    let spr = baseSpr, b = baseB;
+    const p = i / N;
+    if (waveOn) {
+      let d = Math.abs(p - S.waveP); if (d > 0.5) d = 1 - d;
+      const z = (d - front) / L.waveWidth;
+      const wb = Math.exp(-z * z) + (d < front ? L.waveAfterglow * (1 - wk) : 0);
+      if (wb > b) { b = wb; spr = ledSpr[(((p * 720 + t * L.waveHueSpeed) / 10) | 0) % 36]; }
+    }
+    if (partyOn) {
+      const pb = pk * (0.55 + 0.45 * Math.sin(i * 0.55 - t * L.partyChase));
+      if (pb > b) { b = pb; spr = ledSpr[(((p * 360 * 2 + t * L.partyHueSpeed) / 10) | 0) % 36]; }
+    }
+    if (b < 0.03) continue;
+    if (b > 1) b = 1;
+    const s = T * L.size * (0.75 + 0.35 * b);
+    ctx.globalAlpha = b;
+    ctx.drawImage(spr, ledX[i] - s / 2, ledY[i] - s / 2, s, s);
   }
   ctx.globalAlpha = 1;
-  if (floats.length) {
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = `900 ${Math.round(T * 0.6)}px ui-rounded, -apple-system, system-ui, sans-serif`;
-    for (const f of floats) {
-      const k = f.t / 1.1;
-      ctx.globalAlpha = 1 - k * k;
-      ctx.fillStyle = '#8fe9ff';
-      ctx.fillText(f.text, f.x, f.y - k * T * 1.3);
-    }
-    ctx.globalAlpha = 1;
-  }
+  ctx.globalCompositeOperation = 'source-over';
 }
 
 function drawBanner(text, sub, color) {
   const y = H * 0.5 + T * 0.5;
-  const pulse = 1 + 0.05 * Math.sin(G.time * 10);
+  const pulse = 1 + 0.05 * Math.sin(G.rt * 10);
   ctx.save();
   ctx.translate(W / 2, y);
   ctx.scale(pulse, pulse);
@@ -853,50 +1191,77 @@ function drawBanner(text, sub, color) {
   ctx.restore();
 }
 
+function zoomValue() {
+  if (S.zoomT <= 0) return 1;
+  const k = 1 - S.zoomT / S.zoomDur;              // 0 → 1
+  const e = k < 0.25 ? 1 - Math.pow(1 - k / 0.25, 3)      // entra rápido
+                     : 1 - (k - 0.25) / 0.75 * ((k - 0.25) / 0.75) * (3 - 2 * (k - 0.25) / 0.75); // sale suave
+  return 1 + S.zoomAmp * e;
+}
+
 function render() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#0b0614';
   ctx.fillRect(0, 0, cv.width, cv.height);
+  // cámara: zoom de impacto + sacudida
+  const z = zoomValue();
   let sx = 0, sy = 0;
-  if (G.shakeT > 0) { const a = G.shakeT * T * 0.5; sx = (Math.random() * 2 - 1) * a; sy = (Math.random() * 2 - 1) * a; }
-  ctx.setTransform(1, 0, 0, 1, Math.round(sx * DPR), Math.round(sy * DPR));
-  ctx.drawImage(wallCv, 0, 0);
-  ctx.setTransform(DPR, 0, 0, DPR, Math.round(sx * DPR), Math.round(sy * DPR));
+  if (S.shake > 0) { const a = S.shake * T; sx = (Math.random() * 2 - 1) * a; sy = (Math.random() * 2 - 1) * a; }
+  const ox = Math.round(((z === 1 ? 0 : S.zx * (1 - z)) + sx) * DPR);
+  const oy = Math.round(((z === 1 ? 0 : S.zy * (1 - z)) + sy) * DPR);
+  ctx.setTransform(DPR * z, 0, 0, DPR * z, ox, oy);
+  ctx.drawImage(wallCv, 0, 0, W, H);
+  // capas: efectos abajo, gatos y ratón arriba (los efectos nunca tapan enemigos)
   drawCheese();
+  drawRings();
+  drawParticles();
+  drawFloats();
+  drawMouseHalo();
   if (G.state !== 'clear') for (const c of cats) drawCat(c);
   drawMouse();
-  drawFx();
+  // LEDs dentro de la cámara: así siempre quedan sobre la pared exterior y nunca tapan pasillos
+  drawLeds();
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   if (G.state === 'ready') drawBanner('¡LISTO!', 'Nivel ' + G.level, '#ffd23f');
 }
 
-// ---------- Bucle ----------
-function update(dt) {
-  G.time += dt;
-  if (G.shakeT > 0) G.shakeT -= dt;
-  updateFx(dt);
+// =====================================================================
+//  BUCLE
+// =====================================================================
+function update(rdt) {
+  G.rt += rdt;
+  let wdt = rdt, mdt = rdt;
+  if (G.state === 'play') {
+    updateTimeScale(rdt);
+    wdt = rdt * S.ts;
+    // el ratón sigue respondiendo en cámara lenta (sólo se frena en el congelado)
+    mdt = S.hitstop > 0 ? 0 : rdt * Math.max(S.ts, FX.slowmo.mouseMinScale);
+  } else S.ts = 1;
+  Snd.setSlow(S.ts);
+  G.time += wdt;
+  updateFx(wdt, rdt);
   switch (G.state) {
     case 'ready':
-      G.readyT -= dt;
+      G.readyT -= rdt;
       if (G.readyT <= 0) G.state = 'play';
       break;
     case 'play':
-      if (G.freezeT > 0) { G.freezeT -= dt; break; }
-      if (G.powerT > 0) { G.powerT -= dt; if (G.powerT <= 0) endPower(); }
-      updateMouse(dt);
+      if (G.powerT > 0) { G.powerT -= wdt; if (G.powerT <= 0) { endPower(); Snd.powerEnd(); } }
+      updateMouse(mdt);
       if (G.state !== 'play') break;
-      for (const c of cats) updateCat(c, dt);
+      for (const c of cats) updateCat(c, wdt);
       checkCollisions();
       break;
     case 'dying':
-      G.dieT -= dt;
+      G.dieT -= rdt;
       if (G.dieT <= 0) afterDeath();
       break;
     case 'clear':
-      G.clearT -= dt;
+      G.clearT -= rdt;
       if (G.clearT <= 0) nextLevel();
       break;
     case 'gameover':
-      G.overT += dt;
+      G.overT += rdt;
       break;
   }
   updatePowerBar();
@@ -915,6 +1280,8 @@ function frame(ts) {
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 $('bMute').textContent = Snd.muted ? '🔇' : '🔊';
+syncFxButton();
+buildLedSprites();
 buildLevel();
 resize();
 updateHud();
@@ -924,9 +1291,10 @@ showOverlay(`<h1>QUESO<br>FEROZ</h1>
     <li><b>Deslizá</b> el dedo en cualquier parte para moverte.</li>
     <li>Podés deslizar <b>antes</b> de llegar a un cruce: el giro queda guardado.</li>
     <li>Los <b style="color:#ff5a5a">quesos rojos</b> te vuelven feroz: ¡ahí cazás vos!</li>
+    <li><b>✨</b> arriba reduce los efectos (sacudidas, flashes, cámara lenta).</li>
   </ul>
   <div class="tap">Tocá para jugar</div>`);
-window.__game = { G, mouse, get cats() { return cats; }, get walls() { return walls; }, get cheese() { return cheese; }, genMaze, bfs, newGame, inputDir };
+window.__game = { G, S, FX, mouse, get cats() { return cats; }, get walls() { return walls; }, get cheese() { return cheese; }, genMaze, bfs, newGame, inputDir, toggleFx };
 requestAnimationFrame(frame);
 })();
 </script>
