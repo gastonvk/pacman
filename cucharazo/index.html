@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '1.10';
+const VERSION = '1.11';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -131,6 +131,9 @@ const CFG = {
   // brillo de las frutas para distinguirlas del fondo
   // burbujas de combo cortables en Relax (solo visual)
   bubbleCut: { maxGen: 2, shrink: 0.7, drift: [28, 45], life: [0.7, 1.0], delay: 0.1 },
+  // Sonido de cortes simultáneos → un acorde. prog = acordes (semitonos desde root), barTime = cada cuánto cambia
+  chords: { root: 392, gather: 0.04, strum: 0.018, maxVoices: 5, barTime: 3.2,
+            prog: [[0, 4, 7, 12, 16], [-3, 0, 4, 9, 12], [-7, -3, 0, 5, 9], [-5, -1, 2, 7, 11]] },
   fruitGlow: { outer: 3.2, outerAlpha: 0.55, inner: 1.5, innerAlpha: 0.3, pulse: 0.12 },
   // latido de los peligros (ají y huevo): "lub-dub" de corazón para reconocerlos de lejos
   heartbeat: { period: 0.8, scale: 0.09, glow: 0.35 },
@@ -1226,16 +1229,45 @@ const Snd = {
     if (!this.ac) return; const t = this.ac.currentTime; if (t - this.lastSwipe < 0.16) return; this.lastSwipe = t;
     this.hiss(0.16, 0.12, 700, 3200, 'bandpass', 1.2);
   },
-  cut(size) { // golpe seco: filo agudo + chapoteo + golpe grave
-    this.hiss(0.05, 0.28, 6000, 3500, 'highpass', 0.7);
-    this.hiss(0.18 + size * 0.08, 0.34, 2600 - size * 1400, 300, 'lowpass', 1.5, 0.01);
-    this.tone(170 - size * 90 + rand(-12, 12), 0.13, 'sine', 0.38, 50);
-    this.tone(rand(550, 750) * (1.5 - size * 0.6), 0.05, 'triangle', 0.1, 280, 0.015);
+  // Los cortes no suenan al instante: se juntan unos milisegundos y salen como UN golpe + UN acorde.
+  // Así 10 cortes a la vez suenan como un rasguido lindo y no como ruido amontonado.
+  pend: [], pendT: 0,
+  cut(size) { this.queue(size, -1); },
+  relaxCut(gen, size) { this.queue(size, gen); },
+  queue(size, gen) {
+    if (!this.ac) return;
+    if (!this.pend.length) this.pendT = this.ac.currentTime;
+    this.pend.push({ size, gen });
   },
-  relaxCut(gen, size) {   // corte suave + una nota que sube con cada generación
-    const n = CFG.relax.notes, f = n[Math.min(gen, n.length - 1)];
-    this.hiss(0.08, 0.16, 2200 - size * 900, 400, 'lowpass', 1.2);
-    this.tone(f, 0.22, 'triangle', 0.13); this.tone(f * 2, 0.12, 'sine', 0.05, 0, 0.01);
+  chordNow() {   // el acorde cambia despacio: Sol – Mi menor – Do – Re
+    const C = CFG.chords, i = Math.floor(G.rt / C.barTime) % C.prog.length;
+    return C.prog[i];
+  },
+  flush() {
+    if (!this.ac || !this.pend.length || this.ac.currentTime - this.pendT < CFG.chords.gather) return;
+    const list = this.pend; this.pend = [];
+    if (this.pendPerfect) { this.pendPerfect = false; this.perfectNow(); }   // un solo "ping" aunque haya varios perfectos
+    const n = list.length, relax = list.some(c => c.gen >= 0);
+    let size = 0, gmin = 99; for (const c of list) { size = Math.max(size, c.size); if (c.gen >= 0) gmin = Math.min(gmin, c.gen); }
+    const k = 1 + Math.min(n - 1, 4) * 0.12;   // un poco más fuerte con más cortes, sin saturar
+    // UN solo golpe (filo + chapoteo + grave)
+    if (relax) this.hiss(0.08, 0.16 * k, 2200 - size * 900, 400, 'lowpass', 1.2);
+    else {
+      this.hiss(0.05, 0.28 * k, 6000, 3500, 'highpass', 0.7);
+      this.hiss(0.18 + size * 0.08, 0.34 * k, 2600 - size * 1400, 300, 'lowpass', 1.5, 0.01);
+      this.tone(170 - size * 90 + rand(-12, 12), 0.13, 'sine', 0.38 * k, 50);
+    }
+    // y UN acorde: una nota por corte (máx. 5), rasgueadas
+    if (!relax && n === 1) { this.tone(rand(550, 750) * (1.5 - size * 0.6), 0.05, 'triangle', 0.1, 280, 0.015); return; }
+    const ch = this.chordNow(), voices = Math.min(n, CFG.chords.maxVoices), base = CFG.chords.root;
+    const start = relax ? Math.min(gmin, ch.length - 1) : 0;   // en Relax, pedazos más chicos = notas más agudas
+    const vol = (relax ? 0.14 : 0.1) / Math.sqrt(voices);
+    for (let v = 0; v < voices; v++) {
+      const idx = start + v, oct = Math.floor(idx / ch.length), semi = ch[idx % ch.length] + 12 * oct;
+      const f = base * Math.pow(2, semi / 12), d = v * CFG.chords.strum;
+      this.tone(f, relax ? 0.35 : 0.22, 'triangle', vol, 0, d);
+      this.tone(f * 2, 0.15, 'sine', vol * 0.35, 0, d + 0.005);
+    }
   },
   clack() { // bola de billar
     this.tone(2400, 0.03, 'square', 0.25, 1800); this.hiss(0.04, 0.35, 5000, 3000, 'bandpass', 3);
@@ -1260,7 +1292,8 @@ const Snd = {
     if (perf) [1568, 2093].forEach((f, k) => this.tone(f, 0.18, 'triangle', 0.14, 0, 0.26 + k * 0.08));
     this.hiss(0.35, 0.1, 3000, 9000, 'bandpass', 0.8, 0.05);
   },
-  perfect() { this.tone(1568, 0.12, 'triangle', 0.18); this.tone(2349, 0.2, 'sine', 0.12, 0, 0.04); },
+  perfect() { if (this.ac && this.pend.length) this.pendPerfect = true; else this.perfectNow(); },
+  perfectNow() { this.tone(1568, 0.12, 'triangle', 0.18); this.tone(2349, 0.2, 'sine', 0.12, 0, 0.04); },
   multi(n) { // ráfaga más larga que crece con el combo
     for (let k = 0; k < Math.min(n + 2, 8); k++) this.tone(523 * Math.pow(1.19, k), 0.09, 'square', 0.1, 0, k * 0.05);
     this.hiss(0.5 + n * 0.05, 0.12, 2000, 8000, 'bandpass', 0.8, 0.05);
@@ -1336,6 +1369,7 @@ function update(rdt) {
   S.ts = active ? updateTimeScale(rdt) : 1;
   const wdt = rdt * S.ts;
   Snd.setSlow(S.ts);
+  Snd.flush();
   updateCamera(rdt);   // la cámara siempre en tiempo real: responde aunque haya cámara lenta
   if (G.burnT > 0) G.burnT -= rdt;
   if (G.eggT > 0) G.eggT -= rdt;
