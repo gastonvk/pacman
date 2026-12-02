@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '1.8';
+const VERSION = '1.9';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -120,7 +120,7 @@ const CFG = {
     finale:  { slow: 0.35, slowDur: 1.2 },
     audioRate: 0.65,
     flashLife: 0.16, flashWidth: 3.5, flashLen: 3.2,        // destello blanco del corte
-    lickLife: 1.1, lickWidth: 5, lickPaintAlpha: 0.35,      // "lamida" del corte
+    lickLife: 0.2, lickWidth: 2, lickPaintAlpha: 0,         // "lamida" del corte: finita, rápida y sin marca en la pared
     // burbujas: discretas y rápidas para no tapar el juego
     bubbleLife: 0.55, bubbleBigLife: 0.7, bubbleRise: 45, bubbleSpring: { f: 5.5, z: 0.4 }, bubbleAlpha: 0.6, bubbleMax: 2, bubbleOffset: 22,
     textSpring: { f: 4, z: 0.32 },
@@ -549,8 +549,7 @@ function lickStroke(g, L, alpha, withShine) {
 function addLick(x, y, dx, dy, R, col) {
   const L = { x0: x - dx * R * 1.7, y0: y - dy * R * 1.7, x1: x + dx * R * 1.7, y1: y + dy * R * 1.7, col, t: 0, life: CFG.fx.lickLife };
   licks.push(L);
-  lickStroke(pctx, L, CFG.fx.lickPaintAlpha, false);
-  addDrip(L.x1, L.y1, col);
+  if (CFG.fx.lickPaintAlpha > 0) lickStroke(pctx, L, CFG.fx.lickPaintAlpha, false);
 }
 
 // =====================================================================
