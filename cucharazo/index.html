@@ -87,10 +87,15 @@ const CFG = {
     audioRate: 0.65,
     flashLife: 0.16, flashWidth: 3.5, flashLen: 3.2,        // destello blanco del corte
     lickLife: 1.1, lickWidth: 5, lickPaintAlpha: 0.35,      // "lamida" del corte
-    bubbleLife: 1.0, bubbleBigLife: 1.3, bubbleRise: 22, bubbleSpring: { f: 3.2, z: 0.35 },
+    // burbujas: discretas y rápidas para no tapar el juego
+    bubbleLife: 0.55, bubbleBigLife: 0.7, bubbleRise: 45, bubbleSpring: { f: 5.5, z: 0.4 }, bubbleAlpha: 0.6, bubbleMax: 2, bubbleOffset: 22,
     textSpring: { f: 4, z: 0.32 },
     maxParticles: 450, maxDrips: 40,
   },
+  // fondo manchado durante el juego: más oscuro y desenfocado (en "Tu obra" se ve nítido)
+  paintView: { alpha: 0.5, blur: 5, dim: 0.22, lickAlpha: 0.55 },
+  // brillo de las frutas para distinguirlas del fondo
+  fruitGlow: { outer: 3.2, outerAlpha: 0.55, inner: 1.5, innerAlpha: 0.3, pulse: 0.12 },
   colors: {
     bgA: '#2a2036', bgB: '#251c30', grout: '#17111f', tileHi: '#342a42',
     trail: '#dfe9f5', trailGlow: '#8fb4ff', trailGold: '#ffd400', text: '#ffffff', shadow: '#120c18',
@@ -292,7 +297,7 @@ function bubbleSprite(r, text, sc) {
     else if (dd < r) {
       const ang = Math.atan2(dy, dx);
       if (dd > r - 3.2 && dd < r - 1.4 && ang > -2.7 && ang < -1.7) { d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = 255; }
-      else { d[i] = 140; d[i + 1] = 220; d[i + 2] = 255; d[i + 3] = ((x + y) & 1) ? 70 : 40; }
+      else { d[i] = 140; d[i + 1] = 220; d[i + 2] = 255; d[i + 3] = ((x + y) & 1) ? 34 : 16; }
     }
   }
   g.putImageData(img, 0, 0);
@@ -513,9 +518,11 @@ function flash(x, y, dx, dy, R, col) {
 }
 
 function spawnBubble(x, y, text, big) {
-  const sc = big ? 2 : 1;
-  const r = Math.max(big ? 15 : 9, textW(text, sc) / 2 + 4);
-  bubbles.push({ x: clamp(x, r + 2, W - r - 2), y: clamp(y, r + 30, H - r), r, text, sc, t: 0, life: big ? CFG.fx.bubbleBigLife : CFG.fx.bubbleLife, ph: rand(0, TAU), spr: bubbleSprite(r, text, sc) });
+  const sc = 1, F = CFG.fx;
+  const r = Math.max(8, textW(text, sc) / 2 + 3);
+  // como máximo 2 a la vez: la más vieja se va
+  while (bubbles.length >= F.bubbleMax) bubbles.shift();
+  bubbles.push({ x: clamp(x, r + 2, W - r - 2), y: clamp(y - F.bubbleOffset, r + 30, H - r), r, text, sc, t: 0, life: big ? F.bubbleBigLife : F.bubbleLife, ph: rand(0, TAU), spr: bubbleSprite(r, text, sc) });
   Snd.blub();
 }
 function popBubble(x, y, r) {
@@ -887,7 +894,7 @@ cv.addEventListener('pointermove', e => {
   }
 });
 function endPointer(e) {
-  if (pressed) { const [x, y] = toScreen(e); if (hitBtn(x, y) === pressed) pressed.act(); pressed = null; return; }
+  if (pressed) { const [x, y] = toScreen(e), b = hitBtn(x, y); if (b && b.x === pressed.x && b.y === pressed.y) b.act(); pressed = null; return; }
   if (!stroke || e.pointerId !== stroke.pid) return;
   if (stroke.cuts >= 2) evaluateMulti();
   const tap = stroke.moved < 8 && now() - stroke.t0 < 0.4;
@@ -1117,19 +1124,70 @@ function drawFlashes(g) {
   }
 }
 
+// Fondo manchado en juego: azulejos + manchas desenfocadas + oscurecido, todo en una imagen
+// que se rearma cada 0,1 s (las manchas cambian lento). Así cada cuadro dibuja una sola imagen.
+let blurA = null, blurB = null, backdrop = null, backdropT = -1;
+const BS = 2;   // resolución del fondo: 2 por pixel de arte
+function rebuildBackdrop() {
+  const PV = CFG.paintView, k = PV.blur, M = CFG.cam.margin;
+  const aw = Math.max(1, Math.round(W / (k * 0.5))), ah = Math.max(1, Math.round(H / (k * 0.5)));
+  const bw = Math.max(1, Math.round(W / k)), bh = Math.max(1, Math.round(H / k));
+  if (!blurA || blurA.width !== aw || blurA.height !== ah) { blurA = mk(aw, ah); blurB = mk(bw, bh); }
+  const bwid = (W + M * 2) * BS, bhei = (H + M * 2) * BS;
+  if (!backdrop || backdrop.width !== bwid || backdrop.height !== bhei) backdrop = mk(bwid, bhei);
+  const a = blurA.getContext('2d'), b = blurB.getContext('2d'), d = backdrop.getContext('2d');
+  a.imageSmoothingEnabled = b.imageSmoothingEnabled = true;
+  a.clearRect(0, 0, aw, ah); a.drawImage(paint, 0, 0, aw, ah);
+  b.clearRect(0, 0, bw, bh); b.drawImage(blurA, 0, 0, bw, bh);
+  d.imageSmoothingEnabled = false;
+  d.globalAlpha = 1; d.drawImage(bg, 0, 0, bwid, bhei);
+  d.imageSmoothingEnabled = true;
+  d.globalAlpha = PV.alpha * 0.55; d.drawImage(blurB, M * BS, M * BS, W * BS, H * BS);   // halo difuso
+  d.globalAlpha = PV.alpha * 0.6;  d.drawImage(blurA, M * BS, M * BS, W * BS, H * BS);  // forma suave
+  d.globalAlpha = PV.dim; d.fillStyle = '#0a0610'; d.fillRect(0, 0, bwid, bhei);
+  d.globalAlpha = 1;
+}
+function drawBackdrop(g) {
+  if (!backdrop || G.rt - backdropT > 0.1 || G.rt < backdropT) { rebuildBackdrop(); backdropT = G.rt; }
+  const M = CFG.cam.margin;
+  g.drawImage(backdrop, -M, -M, W + M * 2, H + M * 2);
+}
+
+const glowCache = {};
+function glowSprite(kind) {
+  if (glowCache[kind]) return glowCache[kind];
+  const def = DEFS[kind], c = mk(64, 64), g = c.getContext('2d');
+  const col = def.hazard === 'aji' ? [255, 60, 30] : def.hazard === 'huevo' ? [150, 230, 60] : rgb(def.skin[3]);
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, `rgba(${col},0.9)`); gr.addColorStop(0.35, `rgba(${col},0.45)`); gr.addColorStop(1, `rgba(${col},0)`);
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return (glowCache[kind] = c);
+}
+
 function drawWorld(g) {
   const M = CFG.cam.margin;
-  g.drawImage(bg, -M, -M);
-  g.drawImage(paint, 0, 0);
+  const PV = CFG.paintView;
+  drawBackdrop(g);
+  g.globalAlpha = PV.alpha;
   for (const d of drips) { g.fillStyle = d.col; g.fillRect(d.x, d.y + 1, d.w, 2); }
-  for (const L of licks) { const k = L.t / L.life; lickStroke(g, L, 1 - k * k, true); }
+  g.globalAlpha = 1;
+  for (const L of licks) { const k = L.t / L.life; lickStroke(g, L, (1 - k * k) * PV.lickAlpha, true); }
   for (const d of debris) drawSprite(g, d.cv, d.cx, d.cy, d.x, d.y, d.rot);
   for (const f of fruits) {
     if (!f.alive) continue;
     if (f.def.golden) { g.globalAlpha = 0.5 + 0.3 * Math.sin(G.rt * 10); ringPix(g, f.x, f.y, f.R + 3, CFG.colors.gold); g.globalAlpha = 1; }
     // pequeño "aplastón" con rebote cuando recibe un golpe y sigue entera (sandía, coco)
     const sq = f.hitT < 0.5 ? 0.18 * (1 - springStep(f.hitT, 5, 0.3)) : 0;
+    const FG = CFG.fruitGlow, gl = glowSprite(f.kind), pulse = 1 + FG.pulse * Math.sin(G.rt * 5 + f.x);
+    // brillo exterior (detrás) para separarla del fondo
+    g.imageSmoothingEnabled = true;
+    let gs = f.R * FG.outer * pulse; g.globalAlpha = FG.outerAlpha; g.drawImage(gl, f.x - gs / 2, f.y - gs / 2, gs, gs);
+    g.imageSmoothingEnabled = false; g.globalAlpha = 1;
     drawSprite(g, f.cv, f.cx, f.cy, f.x, f.y, f.rot, 1 + sq, 1 - sq);
+    // brillo desde adentro
+    g.globalCompositeOperation = 'lighter'; g.imageSmoothingEnabled = true;
+    gs = f.R * FG.inner * pulse; g.globalAlpha = FG.innerAlpha; g.drawImage(gl, f.x - gs / 2, f.y - gs / 2, gs, gs);
+    g.globalCompositeOperation = 'source-over'; g.imageSmoothingEnabled = false; g.globalAlpha = 1;
   }
   drawFlashes(g);
   for (const p of parts) {
@@ -1154,7 +1212,9 @@ function drawWorld(g) {
     const end = b.life - b.t; if (end < 0.12) s *= 1 + (0.12 - end) * 2.2;
     const wob = Math.sin(b.t * 11 + b.ph) * 0.06;
     const w = b.spr.width * s * (1 + wob), h = b.spr.height * s * (1 - wob);
+    g.globalAlpha = CFG.fx.bubbleAlpha;
     if (w > 0.5) g.drawImage(b.spr, b.x - w / 2, b.y - h / 2, w, h);
+    g.globalAlpha = 1;
   }
 }
 
