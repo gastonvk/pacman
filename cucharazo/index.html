@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '2.0';
+const VERSION = '2.1';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -897,6 +897,14 @@ function refreshMissions() {
   while (PROF.missions.length < 3) PROF.missions.push(newMission(PROF.missions.map(m => m.type)));
   saveProfile();
 }
+function rerollMission(i) {
+  if (PROF.reroll === dateKey()) { toast('YA CAMBIASTE UNA HOY', 'MAÑANA PODES CAMBIAR OTRA', '#ff9ad8'); Snd.streakLost(); return; }
+  const old = PROF.missions[i];
+  if (!old || old.done) return;
+  PROF.missions[i] = newMission(PROF.missions.map(m => m.type));
+  PROF.reroll = dateKey(); saveProfile();
+  toast('MISION CAMBIADA', missionTpl(PROF.missions[i]).text(PROF.missions[i].goal), '#9af0ff'); Snd.ui();
+}
 function missionEvent(type, val = 1) {
   if (!(G.state === 'play' || G.state === 'finale' || G.state === 'results')) return;
   for (const m of PROF.missions) {
@@ -1712,6 +1720,7 @@ function update(rdt) {
         for (const u of G.res.ups) {
           showBanner('¡NIVEL ' + u.level + '!', u.items.length ? 'DESBLOQUEASTE ' + u.items[0] : '', CFG.colors.gold, 2.2, 4);
           for (const it of u.items) toast('¡DESBLOQUEASTE!', it + '  (EN COLECCION)', CFG.colors.gold);
+          if (u.items.length) { PROF.newItems = true; saveProfile(); }
         }
         if (G.res.ups.length) Snd.levelUp();
       }
@@ -2121,8 +2130,15 @@ function drawTitle(g) {
   y += 16;
   // misiones
   drawText(g, 'MISIONES', 8, y, 1, '#ffffff');
+  const canReroll = PROF.reroll !== dateKey();
+  if (canReroll) drawText(g, 'TOCA UNA PARA CAMBIARLA', W - 8, y, 1, '#5a4a70', 'right');
   y += 9;
-  for (const m of PROF.missions) { missionLine(g, m, y); y += 9; }
+  PROF.missions.forEach((m, i) => {
+    missionLine(g, m, y);
+    // zona tocable (sin dibujar botón): cambiar la misión, una vez por día
+    btns.push({ x: 4, y: y - 2, w: W - 8, h: 9, act: () => rerollMission(i) });
+    y += 9;
+  });
   // botones de modo (2x2) + colección / estadísticas
   const bw = Math.floor((W - 20) / 2), bh = 19, by = Math.max(y + 10, H - safe.b - 78);
   const newbie = onboardStage() === 0 && PROF.games.relax === 0;
@@ -2134,7 +2150,8 @@ function drawTitle(g) {
   button(g, 8, by + bh + 4, bw, bh, '3 VIDAS', () => startMode('vidas'), '#ff7a9a', 2);
   button(g, 12 + bw, by + bh + 4, bw, bh, playedToday ? 'DIARIO✓' : 'DIARIO', () => startMode('daily'), '#5dffb0', 2);
   const sy = by + (bh + 4) * 2 + 2;
-  button(g, 8, sy, bw, 13, 'COLECCION', () => { G.state = 'coleccion'; G.screenT = 0; }, '#c8b8e8');
+  button(g, 8, sy, bw, 13, 'COLECCION', () => { G.state = 'coleccion'; G.screenT = 0; if (PROF.newItems) { PROF.newItems = false; saveProfile(); } }, PROF.newItems ? C.gold : '#c8b8e8');
+  if (PROF.newItems) { const s2 = 1 + 0.15 * Math.sin(G.rt * 8); drawText(g, 'NUEVO', 8 + bw - 2, sy - 3, 1, '#ff4a8a', 'right', C.shadow, s2); }
   button(g, 12 + bw, sy, bw, 13, 'ESTADISTICAS', () => { G.state = 'stats'; G.screenT = 0; }, '#c8b8e8');
   drawText(g, 'V' + VERSION, W - safe.r - 4, safe.t + 20, 1, '#5a4a70', 'right');
   button(g, safe.l + 3, safe.t + 3, 30, 13, 'MENU', goMenu, '#c8b8e8');
@@ -2218,6 +2235,9 @@ function drawPause(g) {
   if (isRelax()) button(g, x, H * 0.45 + 26, bw, 14, 'TERMINAR', () => { G.state = 'play'; fruits.length = 0; showResults(); }, '#9af0ff');
   else button(g, x, H * 0.45 + 26, bw, 14, 'REINICIAR', startGame, '#c8b8e8');
   button(g, x, H * 0.45 + 46, bw, 14, 'INICIO', goTitle, '#c8b8e8');
+  let y = H * 0.45 + 70;
+  drawText(g, 'MISIONES', 8, y, 1, '#ffffff'); y += 9;
+  for (const m of PROF.missions) { missionLine(g, m, y); y += 9; }
 }
 
 function drawResults(g) {
@@ -2295,7 +2315,7 @@ function render() {
   else if (G.state === 'coleccion') drawCollection(ctx);
   else if (G.state === 'stats') drawStats(ctx);
   else if (G.state === 'play' || G.state === 'finale' || G.state === 'paused') drawHud(ctx);
-  drawBanner(ctx);
+  if (G.state !== 'paused') drawBanner(ctx);
   if (G.state === 'paused') drawPause(ctx);
   if (G.state === 'results') drawResults(ctx);
   drawToast(ctx);
