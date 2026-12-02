@@ -15,10 +15,7 @@
     touch-action: none; overscroll-behavior: none;
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
-  canvas {
-    position: absolute; left: 0; top: 0; touch-action: none;
-    image-rendering: crisp-edges; image-rendering: pixelated;
-  }
+  canvas { position: absolute; left: 0; top: 0; touch-action: none; }
   #safe {
     position: absolute; inset: 0; box-sizing: border-box; visibility: hidden; pointer-events: none;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -34,58 +31,85 @@
 (() => {
 // =====================================================================
 //  CONFIGURACIÓN — todo lo ajustable está acá
-//  Tamaños en pixeles internos (la pantalla mide ~180 de ancho).
+//  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
-  gravity: 0.8,                 // aceleración = gravity × alto de pantalla por s²
-  spawn: { startGap: 1.05, endGap: 0.5, maxStart: 2, maxEnd: 4, glotonGap: 0.24, titleGap: 1.5 },
+  gravity: 0.62,                // aceleración = gravity × alto de pantalla por s² (más bajo = más flotante)
+  spawn: { startGap: 1.05, endGap: 0.5, maxStart: 2, maxEnd: 4, glotonGap: 0.24, titleGap: 1.5, apexMin: 0.45, apexMax: 0.82 },
   weights: { naranja: 10, manzana: 10, banana: 6, sandia: 5, coco: 5, frutilla: 6, kiwi: 6, uva: 4 },
   goldenChance: 0.025,
   hazards: { from: 8, aji: 0.07, huevo: 0.05 },
-  swipe: { minSpeed: 160, trailLife: 0.16, trailWidth: 4 },
-  streak: { timeout: 1.8, levels: [0, 5, 15, 30, 50] },        // racha necesaria para x1..x5
-  multicut: { window: 0.2, bonus: [0, 0, 20, 50], bigBonusEach: 100, cap: 8 }, // 4+ frutas = 100 c/u (máx. 8)
+  swipe: { minSpeed: 130, trailLife: 0.13, trailWidth: 5 },
+  streak: { timeout: 1.8, levels: [0, 5, 15, 30, 50] },
+  multicut: { window: 0.2, bonus: [0, 0, 20, 50], bigBonusEach: 100, cap: 8 },
   perfect: { radius: 0.32, bonus: 0.5 },
   gloton: { streak: 50, golden: 3, dur: 8, mult: 2 },
   aji: { timePenalty: 5, burnDur: 1.0 },
   huevo: { dur: 3.2 },
+  pieces: { drift: [18, 38], pop: [15, 35], spin: [2, 6] },   // cómo se separan los pedazos
+
+  // ---------------- CÁMARA CON RESORTES ----------------
+  // Cada zoom es un resorte: entra rápido, se pasa un poco, rebota y se asienta.
+  // f = frecuencia (Hz, más alto = más rápido), z = amortiguación (más bajo = más rebote; 1 = sin rebote)
+  cam: {
+    zoomIn:  { f: 4.6, z: 0.62 },    // al acercar
+    targetSmooth: 28,                // suaviza el arranque (sin tirón)
+    zoomOut: { f: 2.6, z: 0.38 },    // al volver (rebota un poquito por debajo de 1)
+    pan:     { f: 3.0, z: 0.7 },     // movimiento hacia el punto del evento
+    kick:    { f: 7.5, z: 0.28 },    // empujones (reemplaza a la sacudida)
+    minZoom: 0.93, maxZoom: 1.4, margin: 24,
+    glotonBreathe: 0.035, glotonHz: 1.6,
+    // amp = cuánto acerca, hold = cuánto se queda, focus = cuánto se corre hacia el evento (0-1),
+    // punch = golpecito de zoom instantáneo, kick = empujón en pixeles de arte
+    events: {
+      cut:     { punch: 0.30, kick: 0.9 },
+      perfect: { amp: 0.05, hold: 0.08, focus: 0.3, punch: 0.4, kick: 1.0 },
+      double:  { amp: 0.09, hold: 0.22, focus: 0.45, kick: 1.4 },
+      triple:  { amp: 0.13, hold: 0.32, focus: 0.55, kick: 1.9 },
+      banquet: { amp: 0.20, hold: 0.50, focus: 0.7, kick: 2.8 },
+      golden:  { amp: 0.24, hold: 0.55, focus: 0.85, kick: 1.6 },
+      gloton:  { amp: 0.11, hold: 0.35, focus: 0.4, kick: 1.6 },
+      aji:     { punch: -0.7, kick: 3.2 },
+      huevo:   { punch: -0.3, kick: 1.8 },
+      finale:  { amp: 0.08, hold: 0.9, focus: 0.15 },
+      lose:    { kick: 1.2 },
+    },
+  },
   fx: {
-    cutShake: 1, bigShake: 2.5, shakeDecay: 12,
-    perfect: { zoom: 0.04, zoomDur: 0.2 },
-    double:  { zoom: 0.08, zoomDur: 0.3, slow: 0.4, slowDur: 0.3 },
-    triple:  { zoom: 0.11, zoomDur: 0.4, slow: 0.35, slowDur: 0.45 },
-    banquet: { zoom: 0.15, zoomDur: 0.55, slow: 0.3, slowDur: 0.6, hitstop: 0.05, shake: 3 },
-    golden:  { zoom: 0.2, zoomDur: 0.6, slow: 0.35, slowDur: 0.5, hitstop: 0.05 },
-    glotonStart: { zoom: 0.1, zoomDur: 0.5 },
-    glotonBreathe: 0.025, glotonHz: 2,
-    finale: { slow: 0.35, slowDur: 1.2 },
-    slowEase: 0.3, audioRate: 0.65,
-    lickLife: 1.1, lickWidth: 5, lickPaintAlpha: 0.35,     // "lamida" del corte
-    bubbleLife: 1.0, bubbleBigLife: 1.3, bubbleRise: 22,  // burbujas de multiplicador
+    timeIn: { f: 9, z: 1 }, timeOut: { f: 2.2, z: 1 },     // la cámara lenta entra y sale suave
+    double:  { slow: 0.4, slowDur: 0.3 },
+    triple:  { slow: 0.35, slowDur: 0.45 },
+    banquet: { slow: 0.3, slowDur: 0.6, hitstop: 0.05 },
+    golden:  { slow: 0.35, slowDur: 0.5, hitstop: 0.05 },
+    finale:  { slow: 0.35, slowDur: 1.2 },
+    audioRate: 0.65,
+    flashLife: 0.16, flashWidth: 3.5, flashLen: 3.2,        // destello blanco del corte
+    lickLife: 1.1, lickWidth: 5, lickPaintAlpha: 0.35,      // "lamida" del corte
+    bubbleLife: 1.0, bubbleBigLife: 1.3, bubbleRise: 22, bubbleSpring: { f: 3.2, z: 0.35 },
+    textSpring: { f: 4, z: 0.32 },
     maxParticles: 450, maxDrips: 40,
   },
   colors: {
     bgA: '#2a2036', bgB: '#251c30', grout: '#17111f', tileHi: '#342a42',
-    trail: '#e6eef7', trailGold: '#ffd400', text: '#ffffff', shadow: '#120c18',
+    trail: '#dfe9f5', trailGlow: '#8fb4ff', trailGold: '#ffd400', text: '#ffffff', shadow: '#120c18',
     gold: '#ffd400', bubble: '#d8fbff', red: '#ff4a3a', dim: '#9a8cb0',
   },
 };
 
-// Frutas: r/ry = radios, pts = puntos (lista = por golpe), hits = golpes necesarios
 const DEFS = {
   sandia:   { r: 17, ry: 14, pts: [5, 5, 5], hits: 3, skin: ['#0f3518', '#1f6b2e', '#2f9a3f', '#6ccc5e'], flesh: '#e8364a', juice: '#d42a3e', pattern: 'stripes', speed: 0.85, size: 1 },
   trozo:    { r: 7, ry: 7, pts: 5, skin: ['#0f3518', '#2f9a3f', '#2f9a3f', '#6ccc5e'], flesh: '#e8364a', juice: '#d42a3e', shape: 'slice', size: 0.4 },
   naranja:  { r: 9, pts: 10, skin: ['#6a2a00', '#d3600b', '#f28a1a', '#ffc061'], flesh: '#ffb340', juice: '#ff9a1a', pattern: 'dimples', size: 0.55 },
   manzana:  { r: 9, pts: 10, skin: ['#4a0812', '#b3122a', '#e0303a', '#ff8a8a'], flesh: '#fff2c8', juice: '#ffe08a', stem: true, leaf: true, size: 0.55 },
-  banana:   { r: 12, ry: 6, pts: 15, skin: ['#5a3c00', '#d8a800', '#f5d22e', '#fff27a'], flesh: '#fff4c8', juice: '#fff0a0', shape: 'banana', spin: 9, size: 0.5 },
+  banana:   { r: 12, ry: 6, pts: 15, skin: ['#5a3c00', '#d8a800', '#f5d22e', '#fff27a'], flesh: '#fff4c8', juice: '#fff0a0', shape: 'banana', spin: 6, size: 0.5 },
   coco:     { r: 10, pts: [5, 25], hits: 2, skin: ['#1e1006', '#5b3417', '#7f4c23', '#a8703c'], flesh: '#fbf8ef', juice: '#f4f1e6', pattern: 'fiber', crack: true, size: 0.6 },
-  frutilla: { r: 6, ry: 7, pts: 30, skin: ['#4a000e', '#c81930', '#ff3048', '#ff8a9a'], flesh: '#ff6070', juice: '#e8203a', pattern: 'seeds', leaf: true, speed: 1.15, size: 0.35 },
-  kiwi:     { r: 6, pts: 30, skin: ['#2e200a', '#6e5022', '#8d6a32', '#b08a4a'], flesh: '#7ccf2e', juice: '#6cbf1e', pattern: 'fuzz', speed: 1.15, size: 0.35 },
+  frutilla: { r: 6, ry: 7, pts: 30, skin: ['#4a000e', '#c81930', '#ff3048', '#ff8a9a'], flesh: '#ff6070', juice: '#e8203a', pattern: 'seeds', leaf: true, speed: 1.12, size: 0.35 },
+  kiwi:     { r: 6, pts: 30, skin: ['#2e200a', '#6e5022', '#8d6a32', '#b08a4a'], flesh: '#7ccf2e', juice: '#6cbf1e', pattern: 'fuzz', speed: 1.12, size: 0.35 },
   uva:      { r: 4, pts: 10, skin: ['#220a36', '#5a1f86', '#8a3dc0', '#c08af0'], flesh: '#c8f0a0', juice: '#7a2aa8', size: 0.2 },
-  mango:    { r: 7, ry: 6, pts: 100, skin: ['#6a3c00', '#e0a000', '#ffd400', '#fff6a0'], flesh: '#ffcf30', juice: '#ffd400', golden: true, speed: 1.25, size: 0.4 },
-  aji:      { r: 9, ry: 3, hazard: 'aji', skin: ['#3a0000', '#b00010', '#e81c1c', '#ff7a6a'], juice: '#ff2a00', shape: 'chili', spin: 4, size: 0.4 },
+  mango:    { r: 7, ry: 6, pts: 100, skin: ['#6a3c00', '#e0a000', '#ffd400', '#fff6a0'], flesh: '#ffcf30', juice: '#ffd400', golden: true, speed: 1.2, size: 0.4 },
+  aji:      { r: 9, ry: 3, hazard: 'aji', skin: ['#3a0000', '#b00010', '#e81c1c', '#ff7a6a'], juice: '#ff2a00', shape: 'chili', spin: 3, size: 0.4 },
   huevo:    { r: 6, ry: 7, hazard: 'huevo', skin: ['#4a4a2e', '#b8b890', '#dedec0', '#f6f6e6'], juice: '#7ab02a', pattern: 'spots', size: 0.4 },
 };
 
@@ -107,10 +131,27 @@ function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return n
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 function segDist(x0, y0, x1, y1, px, py) {
   const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
-  let t = l2 ? ((px - x0) * dx + (py - y0) * dy) / l2 : 0;
-  t = clamp(t, 0, 1);
-  const qx = x0 + dx * t - px, qy = y0 + dy * t - py;
-  return Math.sqrt(qx * qx + qy * qy);
+  const t = clamp(l2 ? ((px - x0) * dx + (py - y0) * dy) / l2 : 0, 0, 1);
+  return Math.hypot(x0 + dx * t - px, y0 + dy * t - py);
+}
+
+// ---------- Resortes ----------
+// Resorte con estado: se le cambia el objetivo cuando quieras y llega sin saltos.
+class Spring {
+  constructor(x) { this.x = x; this.v = 0; this.t = x; }
+  step(dt, f, z) {
+    const w = TAU * f, n = Math.max(1, Math.ceil(dt * 240)), h = dt / n;
+    for (let i = 0; i < n; i++) { this.v += (w * w * (this.t - this.x) - 2 * z * w * this.v) * h; this.x += this.v * h; }
+    if (Math.abs(this.x - this.t) < 1e-4 && Math.abs(this.v) < 1e-3) { this.x = this.t; this.v = 0; }
+  }
+}
+// Respuesta de un resorte a un "escalón" de 0 a 1 (para apariciones con rebote)
+function springStep(t, f, z) {
+  if (t <= 0) return 0;
+  const w = TAU * f;
+  if (z >= 1) return 1 - Math.exp(-w * t) * (1 + w * t);
+  const wd = w * Math.sqrt(1 - z * z);
+  return 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t));
 }
 
 // =====================================================================
@@ -163,10 +204,12 @@ function textCanvas(s, sc, color, shadow) {
   textCache.set(key, c);
   return c;
 }
-function drawText(g, s, x, y, sc, color, align = 'left', shadow = CFG.colors.shadow) {
+// Texto con escala libre (s) alrededor de su centro
+function drawText(g, s, x, y, sc, color, align = 'left', shadow = CFG.colors.shadow, scale = 1) {
   const c = textCanvas(s, sc, color, shadow);
-  const dx = align === 'center' ? x - c.width / 2 : align === 'right' ? x - c.width : x;
-  g.drawImage(c, Math.round(dx), Math.round(y));
+  const w = c.width * scale, h = c.height * scale;
+  const ax = align === 'center' ? x - c.width / 2 : align === 'right' ? x - c.width : x;
+  g.drawImage(c, ax + c.width / 2 - w / 2, y + c.height / 2 - h / 2, w, h);
   return c.width;
 }
 
@@ -193,13 +236,13 @@ function makeFruitSprite(def) {
     const nx = (x + 0.5 - cx) / r, ny = (y + 0.5 - cy) / ry;
     const edge = !inside(x + 1, y) || !inside(x - 1, y) || !inside(x, y + 1) || !inside(x, y - 1);
     if (edge) { put(x, y, sk[0]); continue; }
-    if (def.shape === 'slice') { // trozo de sandía: cáscara abajo, pulpa roja arriba
+    if (def.shape === 'slice') {
       const dd = Math.sqrt(nx * nx + ny * ny);
       put(x, y, dd > 0.78 ? sk[1] : dd > 0.66 ? rgb('#f2f0c8') : ((x * 3 + y * 5) % 9 === 0 && dd < 0.55 ? rgb('#1a1010') : rgb(def.flesh)));
       continue;
     }
     const s = -(nx * 0.55 + ny * 0.75) + ((x + y) & 1) * 0.12;
-    let k = s > 0.55 && nx * nx + ny * ny < 0.6 ? 3 : s > -0.15 ? 2 : s > -0.7 ? 1 : 0;
+    const k = s > 0.55 && nx * nx + ny * ny < 0.6 ? 3 : s > -0.15 ? 2 : s > -0.7 ? 1 : 0;
     let col = sk[k];
     if (def.pattern === 'stripes' && Math.sin(nx * 9 + ny * 2) > 0.35) col = sk[Math.max(0, k - 1)];
     if (def.pattern === 'seeds' && (x * 3 + y * 5) % 7 === 0) col = rgb('#ffe873');
@@ -214,8 +257,10 @@ function makeFruitSprite(def) {
   if (def.stem) { const sx = Math.floor(cx); for (let y = Math.floor(cy - ry) - 3; y < Math.floor(cy - ry) + 1; y++) if (y >= 0) put(sx, y, rgb('#5a3a1a')); }
   if (def.leaf) {
     const sx = Math.floor(cx), sy = Math.floor(cy - ry) - 1;
-    const L = [[1, -2], [2, -2], [2, -3], [3, -3], [1, -1], [-1, -1], [-2, -1]];
-    for (const [dx, dy] of L) { const x = sx + dx, y = sy + dy; if (x >= 0 && y >= 0 && x < w && y < h) put(x, y, rgb(dx > 1 ? '#6ccc5e' : '#2f8a2a')); }
+    for (const [dx, dy] of [[1, -2], [2, -2], [2, -3], [3, -3], [1, -1], [-1, -1], [-2, -1]]) {
+      const x = sx + dx, y = sy + dy;
+      if (x >= 0 && y >= 0 && x < w && y < h) put(x, y, rgb(dx > 1 ? '#6ccc5e' : '#2f8a2a'));
+    }
   }
   const cv = mk(w, h); cv.getContext('2d').putImageData(img, 0, 0);
   return { img, cv, cx, cy, w, h };
@@ -223,12 +268,9 @@ function makeFruitSprite(def) {
 const SPR = {};
 for (const k in DEFS) SPR[k] = makeFruitSprite(DEFS[k]);
 
-// Cuchara pixel (apunta hacia arriba)
 const SPOON = (() => {
-  const rows = [
-    '..###..', '.#####.', '#######', '###ooo#', '##ooo##', '.#####.', '..###..',
-    '...#...', '...#...', '...#...', '...#...', '...#...', '..###..', '..###..',
-  ];
+  const rows = ['..###..', '.#####.', '#######', '###ooo#', '##ooo##', '.#####.', '..###..',
+    '...#...', '...#...', '...#...', '...#...', '...#...', '..###..', '..###..'];
   const c = mk(7, rows.length), g = c.getContext('2d');
   rows.forEach((row, y) => [...row].forEach((ch, x) => {
     if (ch === '.') return;
@@ -238,21 +280,18 @@ const SPOON = (() => {
   return c;
 })();
 
-// Burbuja pixel con texto adentro
 const bubbleCache = new Map();
 function bubbleSprite(r, text, sc) {
   const key = r + '|' + text + '|' + sc;
   if (bubbleCache.has(key)) return bubbleCache.get(key);
   const s = Math.ceil(r * 2) + 3, c = mk(s, s), g = c.getContext('2d');
-  const img = g.createImageData(s, s), d = img.data, m = s / 2;
-  const edge = rgb(CFG.colors.bubble);
+  const img = g.createImageData(s, s), d = img.data, m = s / 2, edge = rgb(CFG.colors.bubble);
   for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
     const dx = x + 0.5 - m, dy = y + 0.5 - m, dd = Math.sqrt(dx * dx + dy * dy), i = (y * s + x) * 4;
     if (Math.abs(dd - r) < 0.7) { d[i] = edge[0]; d[i + 1] = edge[1]; d[i + 2] = edge[2]; d[i + 3] = 255; }
     else if (dd < r) {
       const ang = Math.atan2(dy, dx);
-      const hi = dd > r - 3.2 && dd < r - 1.4 && ang > -2.7 && ang < -1.7;
-      if (hi) { d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255; }
+      if (dd > r - 3.2 && dd < r - 1.4 && ang > -2.7 && ang < -1.7) { d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = 255; }
       else { d[i] = 140; d[i + 1] = 220; d[i + 2] = 255; d[i + 3] = ((x + y) & 1) ? 70 : 40; }
     }
   }
@@ -268,61 +307,127 @@ function bubbleSprite(r, text, sc) {
 // =====================================================================
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const safeEl = document.getElementById('safe').firstElementChild;
-let W = 180, H = 390, SC = 2, DPRv = 1, GACC = 300;
+let W = 180, H = 390, P = 2, DPRv = 1, GACC = 300, offX = 0, offY = 0, devW = 360, devH = 780;
 let safe = { t: 0, b: 0, l: 0, r: 0 };
-let wc = mk(W, H), wctx = wc.getContext('2d');           // mundo (se le aplica la cámara)
-let paint = mk(W, H), pctx = paint.getContext('2d');     // fondo que se ensucia (nunca se borra en la partida)
+let paint = mk(W, H), pctx = paint.getContext('2d');
 let bg = mk(W, H);
 
 const G = {
-  state: 'title', prev: null, score: 0, best: parseInt(lsGet(LS_BEST) || '0', 10) || 0,
+  state: 'title', prev: null, score: 0, disp: 0, best: parseInt(lsGet(LS_BEST) || '0', 10) || 0,
   timeLeft: CFG.roundTime, spawnT: 0.6, streak: 0, maxStreak: 0, lastCut: 0, fruitsCut: 0, bestMulti: 0,
-  goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, finaleT: 0, rt: 0, lastTick: 0,
-  hudPulse: 0, newBest: false, art: null, artFile: null, resultsT: 0,
+  goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, finaleT: 0, rt: 0, lastSec: -1, secT: 9,
+  scoreT: 9, scoreAmp: 0, multT: 9, newBest: false, art: null, artFile: null, resultsT: 0,
 };
-const S = { // efectos de cámara/tiempo
+const S = {
   reduced: lsGet(LS_FX) === null ? !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) : lsGet(LS_FX) === '1',
-  hitstop: 0, slowT: 0, slowDur: 1, slowScale: 1, ts: 1,
-  shake: 0, zoomT: 0, zoomDur: 1, zoomAmp: 0, zx: 0, zy: 0, z: 1, ox: 0, oy: 0,
+  hitstop: 0, slowT: 0, slowScale: 1, ts: 1, tsSpring: new Spring(1),
 };
-const fruits = [], debris = [], parts = [], drips = [], licks = [], bubbles = [], popups = [], rings = [];
+// Cámara: zoom, centro y empujón, cada uno con su resorte
+const CAM = { zt: 1, z: new Spring(1), cx: new Spring(90), cy: new Spring(195), kx: new Spring(0), ky: new Spring(0), holds: [] };
+const fruits = [], debris = [], parts = [], drips = [], licks = [], flashes = [], bubbles = [], popups = [], rings = [];
 let trail = [], stroke = null, strokeId = 0, eggCv = null, banner = null, btns = [], pressed = null;
 
 // =====================================================================
-//  Pantalla
+//  Pantalla: se dibuja a resolución real; cada "pixel de arte" mide P pixeles reales.
+//  Así el zoom es suave (sin saltos de pixel) y la imagen sigue siendo pixel art.
 // =====================================================================
 function resize() {
-  DPRv = window.devicePixelRatio || 1;
-  const pw = innerWidth * DPRv, ph = innerHeight * DPRv;
-  SC = Math.max(1, Math.round(pw / CFG.internalWidth));
-  W = Math.ceil(pw / SC); H = Math.ceil(ph / SC);
-  cv.width = W; cv.height = H;
-  cv.style.width = (W * SC / DPRv) + 'px'; cv.style.height = (H * SC / DPRv) + 'px';
+  DPRv = Math.min(3, window.devicePixelRatio || 1);
+  devW = Math.round(innerWidth * DPRv); devH = Math.round(innerHeight * DPRv);
+  P = Math.max(2, Math.round(devW / CFG.internalWidth));
+  W = Math.ceil(devW / P); H = Math.ceil(devH / P);
+  offX = Math.floor((devW - W * P) / 2); offY = Math.floor((devH - H * P) / 2);
+  cv.width = devW; cv.height = devH;
+  cv.style.width = innerWidth + 'px'; cv.style.height = innerHeight + 'px';
+  ctx.imageSmoothingEnabled = false;
   GACC = H * CFG.gravity;
   const old = paint;
-  wc = mk(W, H); wctx = wc.getContext('2d');
   paint = mk(W, H); pctx = paint.getContext('2d');
+  pctx.imageSmoothingEnabled = false;
   pctx.drawImage(old, 0, 0);
-  [ctx, wctx, pctx].forEach(g => { g.imageSmoothingEnabled = false; });
-  const r = safeEl.getBoundingClientRect(), k = DPRv / SC;
+  const r = safeEl.getBoundingClientRect(), k = DPRv / P;
   safe = { t: Math.ceil(r.top * k), l: Math.ceil(r.left * k), r: Math.ceil((innerWidth - r.right) * k), b: Math.ceil((innerHeight - r.bottom) * k) };
+  CAM.cx.x = CAM.cx.t = W / 2; CAM.cy.x = CAM.cy.t = H / 2;
   buildBg();
 }
 
 function buildBg() {
-  bg = mk(W, H); const g = bg.getContext('2d'), C = CFG.colors, t = 16;
-  for (let y = 0; y < H; y += t) for (let x = 0; x < W; x += t) {
-    g.fillStyle = ((x / t + y / t) & 1) ? C.bgA : C.bgB; g.fillRect(x, y, t, t);
-    g.fillStyle = C.tileHi; g.fillRect(x + 1, y + 1, 3, 1); g.fillRect(x + 1, y + 2, 1, 1);
-    g.fillStyle = C.grout; g.fillRect(x, y, t, 1); g.fillRect(x, y, 1, t);
+  const M = CFG.cam.margin;
+  bg = mk(W + M * 2, H + M * 2); const g = bg.getContext('2d'), C = CFG.colors, t = 16;
+  for (let y = -Math.ceil(M / t) * t; y < H + M; y += t) for (let x = -Math.ceil(M / t) * t; x < W + M; x += t) {
+    const X = x + M, Y = y + M;
+    g.fillStyle = (((x / t) + (y / t)) & 1) ? C.bgA : C.bgB; g.fillRect(X, Y, t, t);
+    g.fillStyle = C.tileHi; g.fillRect(X + 1, Y + 1, 3, 1); g.fillRect(X + 1, Y + 2, 1, 1);
+    g.fillStyle = C.grout; g.fillRect(X, Y, t, 1); g.fillRect(X, Y, 1, t);
   }
-  // viñeta pixelada
   g.fillStyle = '#000';
   for (let k = 0; k < 10; k++) {
     g.globalAlpha = 0.05;
-    g.fillRect(0, 0, W, k * 2); g.fillRect(0, H - k * 2, W, k * 2); g.fillRect(0, 0, k * 2, H); g.fillRect(W - k * 2, 0, k * 2, H);
+    g.fillRect(0, 0, W + M * 2, M + k * 2); g.fillRect(0, H + M - k * 2, W + M * 2, M + k * 2);
+    g.fillRect(0, 0, M + k * 2, H + M * 2); g.fillRect(W + M - k * 2, 0, M + k * 2, H + M * 2);
   }
   g.globalAlpha = 1;
+}
+
+// =====================================================================
+//  Cámara con resortes
+// =====================================================================
+function camEvent(name, x, y, dx, dy) {
+  if (S.reduced) return;
+  const e = CFG.cam.events[name];
+  if (!e) return;
+  if (e.amp) CAM.holds.push({ amp: e.amp, until: G.rt + e.hold, fx: x, fy: y, focus: e.focus || 0 });
+  if (e.punch) CAM.z.v += e.punch;
+  if (e.kick) {
+    let kx = dx, ky = dy;
+    if (kx == null) { const a = rand(0, TAU); kx = Math.cos(a); ky = Math.sin(a); }
+    CAM.kx.v += kx * e.kick * 14; CAM.ky.v += ky * e.kick * 14;
+  }
+}
+
+function updateCamera(rdt) {
+  const C = CFG.cam;
+  for (let i = CAM.holds.length - 1; i >= 0; i--) if (CAM.holds[i].until <= G.rt) CAM.holds.splice(i, 1);
+  let best = null;
+  for (const h of CAM.holds) if (!best || h.amp > best.amp) best = h;
+  let zt = 1 + (best ? best.amp : 0);
+  if (G.glotonT > 0 && !S.reduced) zt += C.glotonBreathe * (0.5 + 0.5 * Math.sin(G.rt * TAU * C.glotonHz));
+  // el objetivo pasa por un filtro rápido: el resorte arranca redondeado, sin tirón
+  CAM.zt += (zt - CAM.zt) * (1 - Math.exp(-C.targetSmooth * rdt));
+  CAM.z.t = CAM.zt;
+  const zp = CAM.zt > CAM.z.x ? C.zoomIn : C.zoomOut;
+  CAM.z.step(rdt, zp.f, zp.z);
+  CAM.z.x = clamp(CAM.z.x, C.minZoom, C.maxZoom);
+  // centro: se corre hacia el evento, sin mostrar fuera del escenario
+  const fx = best ? lerp(W / 2, best.fx, best.focus) : W / 2, fy = best ? lerp(H / 2, best.fy, best.focus) : H / 2;
+  CAM.cx.t = fx; CAM.cy.t = fy;
+  CAM.cx.step(rdt, C.pan.f, C.pan.z); CAM.cy.step(rdt, C.pan.f, C.pan.z);
+  CAM.kx.step(rdt, C.kick.f, C.kick.z); CAM.ky.step(rdt, C.kick.f, C.kick.z);
+  CAM.kx.x = clamp(CAM.kx.x, -8, 8); CAM.ky.x = clamp(CAM.ky.x, -8, 8);
+  const z = CAM.z.x, hw = W / (2 * z), hh = H / (2 * z), M = C.margin;
+  CAM.cx.x = clamp(CAM.cx.x, Math.min(W / 2, hw - M), Math.max(W / 2, W - hw + M));
+  CAM.cy.x = clamp(CAM.cy.x, Math.min(H / 2, hh - M), Math.max(H / 2, H - hh + M));
+}
+// pantalla (pixeles de arte) <-> mundo
+function camX() { return CAM.cx.x - CAM.kx.x; }
+function camY() { return CAM.cy.x - CAM.ky.x; }
+function toWorld(sx, sy) { const z = CAM.z.x; return [(sx - W / 2) / z + camX(), (sy - H / 2) / z + camY()]; }
+
+// Cámara lenta: el resorte la hace entrar y salir suave
+function slowMo(scale, dur) {
+  if (S.reduced) return;
+  if (S.slowT > 0 && S.slowScale <= scale && S.slowT >= dur) return;
+  S.slowScale = scale; S.slowT = dur;
+}
+function hitstop(t) { if (!S.reduced) S.hitstop = Math.max(S.hitstop, t); }
+function updateTimeScale(rdt) {
+  if (S.hitstop > 0) { S.hitstop -= rdt; return 0; }
+  if (S.slowT > 0) S.slowT -= rdt;
+  const sp = S.tsSpring;
+  sp.t = S.slowT > 0 ? S.slowScale : 1;
+  const p = sp.t < sp.x ? CFG.fx.timeIn : CFG.fx.timeOut;
+  sp.step(rdt, p.f, p.z);
+  return clamp(sp.x, 0.05, 1);
 }
 
 // =====================================================================
@@ -360,65 +465,29 @@ function addDrip(x, y, col) {
 function lickStroke(g, L, alpha, withShine) {
   const len = Math.hypot(L.x1 - L.x0, L.y1 - L.y0), steps = Math.max(1, Math.ceil(len));
   const nx = -(L.y1 - L.y0) / (len || 1), ny = (L.x1 - L.x0) / (len || 1);
+  const round = withShine ? (v => v) : Math.round;
   g.globalAlpha = alpha; g.fillStyle = L.col;
   for (let i = 0; i <= steps; i++) {
     const u = i / steps, w = Math.max(1, Math.round(CFG.fx.lickWidth * Math.sin(Math.PI * u)));
-    g.fillRect(Math.round(L.x0 + (L.x1 - L.x0) * u - w / 2), Math.round(L.y0 + (L.y1 - L.y0) * u - w / 2), w, w);
+    g.fillRect(round(L.x0 + (L.x1 - L.x0) * u - w / 2), round(L.y0 + (L.y1 - L.y0) * u - w / 2), w, w);
   }
   if (!withShine) { g.globalAlpha = 1; return; }
-  // brillo húmedo: línea clara + reflejo que recorre la lamida
   g.fillStyle = '#ffffff'; g.globalAlpha = alpha * 0.55;
   for (let i = Math.floor(steps * 0.15); i <= steps * 0.85; i++) {
     const u = i / steps, w = CFG.fx.lickWidth * Math.sin(Math.PI * u) / 2 - 0.5;
-    g.fillRect(Math.round(L.x0 + (L.x1 - L.x0) * u + nx * -w), Math.round(L.y0 + (L.y1 - L.y0) * u + ny * -w), 1, 1);
+    g.fillRect(L.x0 + (L.x1 - L.x0) * u - nx * w, L.y0 + (L.y1 - L.y0) * u - ny * w, 1, 1);
   }
   const u = (L.t / L.life) * 1.6;
-  if (u < 1) { g.globalAlpha = alpha; g.fillRect(Math.round(L.x0 + (L.x1 - L.x0) * u - 1), Math.round(L.y0 + (L.y1 - L.y0) * u - 1), 2, 2); }
+  if (u < 1) { g.globalAlpha = alpha; g.fillRect(L.x0 + (L.x1 - L.x0) * u - 1, L.y0 + (L.y1 - L.y0) * u - 1, 2, 2); }
   g.globalAlpha = 1;
 }
 
 function addLick(x, y, dx, dy, R, col) {
   const L = { x0: x - dx * R * 1.7, y0: y - dy * R * 1.7, x1: x + dx * R * 1.7, y1: y + dy * R * 1.7, col, t: 0, life: CFG.fx.lickLife };
   licks.push(L);
-  lickStroke(pctx, L, CFG.fx.lickPaintAlpha, false);   // deja una marca suave para siempre
+  lickStroke(pctx, L, CFG.fx.lickPaintAlpha, false);
   addDrip(L.x1, L.y1, col);
 }
-
-// =====================================================================
-//  Efectos de cámara y tiempo
-// =====================================================================
-function shake(a) { if (!S.reduced) S.shake = Math.max(S.shake, a); }
-function zoomPunch(amp, dur, x, y) {
-  if (S.reduced) return;
-  if (S.zoomT > 0 && S.zoomAmp > amp) return;
-  S.zoomAmp = amp; S.zoomDur = S.zoomT = dur; S.zx = x; S.zy = y;
-}
-function slowMo(scale, dur) {
-  if (S.reduced) return;
-  if (S.slowT > 0 && S.slowScale <= scale && S.slowT >= dur) return;
-  S.slowScale = scale; S.slowT = S.slowDur = dur;
-}
-function hitstop(t) { if (!S.reduced) S.hitstop = Math.max(S.hitstop, t); }
-function updateTimeScale(rdt) {
-  if (S.hitstop > 0) { S.hitstop -= rdt; return 0; }
-  if (S.slowT > 0) {
-    S.slowT -= rdt;
-    const k = Math.max(0, S.slowT / S.slowDur), e = CFG.fx.slowEase, s = S.slowScale;
-    return k >= e ? s : s + (1 - s) * (1 - k / e);
-  }
-  return 1;
-}
-function zoomValue() {
-  let z = 1;
-  if (S.zoomT > 0) {
-    const k = 1 - S.zoomT / S.zoomDur;
-    const e = k < 0.25 ? 1 - Math.pow(1 - k / 0.25, 3) : (u => 1 - u * u * (3 - 2 * u))((k - 0.25) / 0.75);
-    z += S.zoomAmp * e;
-  }
-  if (G.glotonT > 0 && !S.reduced) z += CFG.fx.glotonBreathe * (0.5 + 0.5 * Math.sin(G.rt * TAU * CFG.fx.glotonHz));
-  return z;
-}
-function toWorld(x, y) { return [(x - S.ox) / S.z, (y - S.oy) / S.z]; }
 
 // =====================================================================
 //  Partículas, burbujas, textos
@@ -426,7 +495,8 @@ function toWorld(x, y) { return [(x - S.ox) / S.z, (y - S.oy) / S.z]; }
 function juice(x, y, col, n, spd, dx = 0, dy = 0) {
   for (let i = 0; i < n && parts.length < CFG.fx.maxParticles; i++) {
     const a = rand(0, TAU), s = spd * rand(0.3, 1);
-    parts.push({ x, y, vx: Math.cos(a) * s + dx * spd * 0.6, vy: Math.sin(a) * s + dy * spd * 0.6 - spd * 0.3, life: rand(0.35, 0.8), col, s: Math.random() < 0.3 ? 2 : 1, stamp: true, g: 1 });
+    const bead = Math.random() < 0.25;
+    parts.push({ x, y, vx: Math.cos(a) * s + dx * spd * 0.6, vy: Math.sin(a) * s + dy * spd * 0.6 - spd * 0.35, life: rand(0.4, 0.9), col, s: bead ? 3 : Math.random() < 0.4 ? 2 : 1, stamp: true, g: 1 });
   }
 }
 function sparkle(x, y, col, n, spd) {
@@ -436,7 +506,11 @@ function sparkle(x, y, col, n, spd) {
   }
 }
 function ring(x, y, r, col, life) { rings.push({ x, y, r, col, t: 0, life }); }
-function popup(x, y, text, col, sc = 1) { popups.push({ x, y, text, col, sc, t: 0, life: 0.8 }); }
+function popup(x, y, text, col, sc = 1) { popups.push({ x, y, text, col, sc, t: 0, life: 0.9 }); }
+function flash(x, y, dx, dy, R, col) {
+  const F = CFG.fx;
+  flashes.push({ x, y, dx, dy, len: R * F.flashLen + 6, w: F.flashWidth + (R > 12 ? 1 : 0), col, t: 0, life: F.flashLife });
+}
 
 function spawnBubble(x, y, text, big) {
   const sc = big ? 2 : 1;
@@ -452,7 +526,6 @@ function popBubble(x, y, r) {
   }
   Snd.pop();
 }
-
 function showBanner(text, sub, col, life = 1.3, sc = 3) { banner = { text, sub, col, life, t: 0, sc }; }
 
 // =====================================================================
@@ -475,13 +548,13 @@ function spawnFruit(kind, o = {}) {
   const R = Math.max(def.r, def.ry || def.r);
   const x = o.x != null ? o.x : rand(W * 0.15, W * 0.85);
   const g = GACC * spd * spd;
-  const hgt = (o.h || rand(0.45, 0.85)) * H;
+  const hgt = (o.h || rand(CFG.spawn.apexMin, CFG.spawn.apexMax)) * H;
   const vy = -Math.sqrt(2 * g * hgt), flight = -2 * vy / g;
-  const vx = (rand(W * 0.25, W * 0.75) - x) / flight * rand(0.6, 1.2);
+  const vx = (rand(W * 0.25, W * 0.75) - x) / flight * rand(0.6, 1.1);
   const f = {
     def, kind, x, y: o.y != null ? o.y : H + R + 2, vx: o.vx != null ? o.vx : vx, vy: o.vy != null ? o.vy : vy, g,
-    rot: rand(0, TAU), vrot: rand(-1, 1) * (def.spin || 2), hits: 0, img: sp.img, cv: sp.cv, cx: sp.cx, cy: sp.cy,
-    R, lastHit: -1, seen: false, alive: true,
+    rot: rand(0, TAU), vrot: rand(-1, 1) * (def.spin || 1.6), hits: 0, img: sp.img, cv: sp.cv, cx: sp.cx, cy: sp.cy,
+    R, lastHit: -1, seen: false, alive: true, hitT: 9,
   };
   fruits.push(f);
   return f;
@@ -502,16 +575,16 @@ function spawnWave() {
     const k = pickKind();
     if (k === 'uva') {
       const x = rand(W * 0.25, W * 0.75), h = rand(0.55, 0.8);
-      for (let j = 0, m = randi(4, 6); j < m; j++) { const f = spawnFruit('uva', { x: x + rand(-6, 6), h: h + rand(-0.05, 0.05) }); f.vx = rand(-20, 20); }
+      for (let j = 0, m = randi(4, 6); j < m; j++) { const f = spawnFruit('uva', { x: x + rand(-6, 6), h: h + rand(-0.05, 0.05) }); f.vx = rand(-18, 18); }
     } else spawnFruit(k);
   }
 }
 
 function resetRound() {
-  fruits.length = debris.length = parts.length = drips.length = licks.length = bubbles.length = popups.length = rings.length = 0;
+  fruits.length = debris.length = parts.length = drips.length = licks.length = flashes.length = bubbles.length = popups.length = rings.length = 0;
   pctx.clearRect(0, 0, W, H);
-  Object.assign(G, { score: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, bestMulti: 0, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastTick: 0 });
-  S.hitstop = S.slowT = S.zoomT = S.shake = 0;
+  Object.assign(G, { score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, bestMulti: 0, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
+  S.hitstop = S.slowT = 0; CAM.holds.length = 0;
 }
 
 function startGame() {
@@ -523,25 +596,28 @@ function startGame() {
 
 function breakStreak() {
   if (G.streak >= CFG.streak.levels[1]) {
-    const [x, y] = hudBubblePos(); const [wx, wy] = toWorld(x, y);
+    const [x, y] = hudBubblePos(), [wx, wy] = toWorld(x, y);
     popBubble(wx, wy, 9);
     Snd.streakLost();
+    camEvent('lose');
   }
   G.streak = 0; G.glotonDone = false;
 }
+
+function addScore(n) { G.score += n; G.scoreT = 0; G.scoreAmp = clamp(0.12 + Math.log10(n + 1) * 0.12, 0.15, 0.6); }
 
 function addStreak(x, y) {
   const before = multiplier();
   G.streak++; G.maxStreak = Math.max(G.maxStreak, G.streak); G.lastCut = G.rt;
   const m = multiplier();
-  if (m > before) { spawnBubble(x, y - 10, 'X' + m, true); G.hudPulse = 0.35; }
+  if (m > before) { spawnBubble(x, y - 10, 'X' + m, true); G.multT = 0; }
   if (!G.glotonDone && G.streak >= CFG.gloton.streak && G.state === 'play') { G.glotonDone = true; startGloton(x, y); }
 }
 
 function startGloton(x, y) {
   G.glotonT = CFG.gloton.dur;
   showBanner('MODO GLOTON', 'TODO VALE DOBLE', CFG.colors.gold, 1.6);
-  zoomPunch(CFG.fx.glotonStart.zoom, CFG.fx.glotonStart.zoomDur, x, y);
+  camEvent('gloton', x, y);
   sparkle(x, y, CFG.colors.gold, 30, 90);
   Snd.gloton();
 }
@@ -570,50 +646,54 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
   f.hits++;
   const final = f.hits >= (def.hits || 1);
   const perfect = rel < CFG.perfect.radius;
-  // puntos
   if (playing) {
     const gain = Math.round(ptsFor(def, f.hits) * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1) * (perfect ? 1 + CFG.perfect.bonus : 1));
-    G.score += gain;
+    addScore(gain);
     popup(f.x, f.y - f.R - 4, '+' + gain, def.golden ? CFG.colors.gold : '#ffffff', def.golden ? 2 : 1);
     if (final) G.fruitsCut++;
     addStreak(f.x, f.y);
   }
   if (stroke) { stroke.cuts++; stroke.lastCut = t; stroke.lx = f.x; stroke.ly = f.y; stroke.juice = def.juice; stroke.juiceT = 0.35; }
-  // efectos base: jugo, lamida, mancha
+  // destello + jugo + lamida + mancha
+  flash(f.x, f.y, dx, dy, f.R, def.juice);
   splat(f.x, f.y, def.juice, f.R * 0.55 + 2, dx, dy);
   addLick(f.x, f.y, dx, dy, f.R, def.juice);
-  juice(f.x, f.y, def.juice, Math.round(8 + def.size * 20), 60 + def.size * 60, dx, dy);
-  juice(f.x, f.y, def.flesh, 4, 50, dx, dy);
-  shake(def.size > 0.8 ? CFG.fx.bigShake : CFG.fx.cutShake * def.size);
+  juice(f.x, f.y, def.juice, Math.round(8 + def.size * 20), 55 + def.size * 55, dx, dy);
+  juice(f.x, f.y, def.flesh, 4, 45, dx, dy);
+  camEvent('cut', f.x, f.y, dx, dy);
   Snd.cut(def.size);
   if (perfect) {
-    zoomPunch(CFG.fx.perfect.zoom, CFG.fx.perfect.zoomDur, f.x, f.y);
+    camEvent('perfect', f.x, f.y, dx, dy);
     ring(f.x, f.y, f.R + 4, '#ffffff', 0.18);
     sparkle(f.x, f.y, '#ffffff', 6, 60);
     Snd.perfect();
   }
   if (def.golden) {
     const g = CFG.fx.golden;
-    hitstop(g.hitstop); zoomPunch(g.zoom, g.zoomDur, f.x, f.y); slowMo(g.slow, g.slowDur);
+    hitstop(g.hitstop); slowMo(g.slow, g.slowDur);
+    camEvent('golden', f.x, f.y);
     sparkle(f.x, f.y, CFG.colors.gold, 40, 110);
     ring(f.x, f.y, 20, CFG.colors.gold, 0.3);
     Snd.golden();
     if (playing && ++G.goldenCount >= CFG.gloton.golden && G.glotonT <= 0 && G.state === 'play') { G.goldenCount = 0; startGloton(f.x, f.y); }
   }
-  // geometría: grieta o bocado
-  if (def.crack && f.hits === 1) { crackFruit(f, dx, dy); juice(f.x, f.y, '#5b3417', 6, 40); Snd.crack(); return; }
+  if (def.crack && f.hits === 1) { crackFruit(f, dx, dy); f.hitT = 0; juice(f.x, f.y, '#5b3417', 6, 40); Snd.crack(); return; }
   const res = biteFruit(f, x0, y0, dx, dy);
-  debris.push({ cv: res.chunk, cx: f.cx, cy: f.cy, x: f.x, y: f.y, rot: f.rot, vrot: rand(-12, 12), vx: f.vx + res.nx * 70 + dx * 50, vy: f.vy * 0.4 + res.ny * 70 + dy * 50 - 30, g: GACC });
-  if (!final) { f.cv = res.body; f.img = res.bodyImg; f.vx -= res.nx * 20; f.vy = Math.min(f.vy, f.vy * 0.6 - 30); return; }
+  const Pc = CFG.pieces, drift = rand(Pc.drift[0], Pc.drift[1]), pop = rand(Pc.pop[0], Pc.pop[1]);
+  // los pedazos se separan suave hacia los costados, girando lento (como en el video)
+  debris.push({ cv: res.chunk, cx: f.cx, cy: f.cy, x: f.x, y: f.y, rot: f.rot, vrot: (Math.random() < 0.5 ? -1 : 1) * rand(Pc.spin[0], Pc.spin[1]) * 1.4,
+    vx: f.vx * 0.6 + res.nx * drift * 1.4 + dx * 14, vy: Math.min(f.vy * 0.4, 0) + res.ny * drift - pop, g: GACC });
+  if (!final) { f.cv = res.body; f.img = res.bodyImg; f.vx -= res.nx * 12; f.vy = Math.min(f.vy, f.vy * 0.6 - 25); f.hitT = 0; return; }
   f.alive = false;
   if (f.kind === 'sandia') {
     for (let k = 0; k < 3; k++) {
       const a = -Math.PI / 2 + (k - 1) * 0.9;
-      const p = spawnFruit('trozo', { x: f.x, y: f.y, vx: f.vx * 0.3 + Math.cos(a) * 60, vy: Math.min(-80, f.vy * 0.3) + Math.sin(a) * 60 });
+      const p = spawnFruit('trozo', { x: f.x, y: f.y, vx: f.vx * 0.3 + Math.cos(a) * 45, vy: Math.min(-70, f.vy * 0.3) + Math.sin(a) * 45 });
       p.g = GACC; p.seen = true;
     }
   } else {
-    debris.push({ cv: res.body, cx: f.cx, cy: f.cy, x: f.x, y: f.y, rot: f.rot, vrot: f.vrot + rand(-4, 4), vx: f.vx - res.nx * 40 + dx * 10, vy: f.vy * 0.4 - res.ny * 30, g: GACC });
+    debris.push({ cv: res.body, cx: f.cx, cy: f.cy, x: f.x, y: f.y, rot: f.rot, vrot: f.vrot + (Math.random() < 0.5 ? -1 : 1) * rand(Pc.spin[0], Pc.spin[1]),
+      vx: f.vx * 0.6 - res.nx * drift, vy: Math.min(f.vy * 0.4, 0) - res.ny * drift * 0.6 - pop * 0.6, g: GACC });
   }
 }
 
@@ -622,7 +702,6 @@ function toLocal(f, wx, wy) {
   return [x * c - y * s + f.cx, x * s + y * c + f.cy];
 }
 
-// Cucharada: saca un bocado en media luna del lado por donde pasó la cuchara
 function biteFruit(f, wx0, wy0, dx, dy) {
   const src = f.img, w = src.width, h = src.height;
   const [px, py] = toLocal(f, wx0, wy0);
@@ -647,7 +726,6 @@ function biteFruit(f, wx0, wy0, dx, dy) {
   }
   const bodyCv = mk(w, h); bodyCv.getContext('2d').putImageData(body, 0, 0);
   const chunkCv = mk(w, h); chunkCv.getContext('2d').putImageData(chunk, 0, 0);
-  // normal en coordenadas de mundo
   const cr = Math.cos(f.rot), sr = Math.sin(f.rot);
   return { body: bodyCv, bodyImg: body, chunk: chunkCv, nx: nx * cr - ny * sr, ny: nx * sr + ny * cr };
 }
@@ -678,10 +756,11 @@ function hazardHit(f, dx, dy) {
     for (let i = 0; i < 8; i++) parts.push({ x: f.x, y: f.y, vx: rand(-20, 20), vy: rand(-50, -20), life: rand(0.6, 1), col: '#6a6070', s: 2, stamp: false, g: -0.05 });
     splat(f.x, f.y, '#a01010', 8, dx, dy);
     G.burnT = CFG.aji.burnDur;
-    shake(CFG.fx.bigShake);
+    camEvent('aji', f.x, f.y, dx, dy);
     Snd.sizzle();
     if (playing) {
       G.timeLeft = Math.max(0, G.timeLeft - CFG.aji.timePenalty);
+      G.secT = 0;
       popup(f.x, f.y - 10, '-' + CFG.aji.timePenalty + 'S', CFG.colors.red, 2);
       breakStreak();
     }
@@ -691,7 +770,7 @@ function hazardHit(f, dx, dy) {
     splat(f.x, f.y, '#5a8a1a', 9, dx, dy);
     G.eggT = CFG.huevo.dur;
     eggCv = makeEggOverlay();
-    shake(CFG.fx.cutShake * 2);
+    camEvent('huevo', f.x, f.y, dx, dy);
     Snd.bleh();
   }
 }
@@ -715,17 +794,16 @@ function evaluateMulti() {
   if (n < 2 || !(G.state === 'play' || G.state === 'finale')) return;
   const m = multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1);
   const bonus = (n >= 4 ? CFG.multicut.bigBonusEach * Math.min(n, CFG.multicut.cap) : CFG.multicut.bonus[n]) * m;
-  G.score += bonus;
+  addScore(bonus);
   G.bestMulti = Math.max(G.bestMulti, n);
   const x = stroke.lx, y = stroke.ly, name = NAMES[Math.min(n, 4)];
   spawnBubble(x, y - 16, name, true);
   popup(x, y + 4, '+' + bonus, CFG.colors.gold, 1);
-  const fx = n >= 4 ? CFG.fx.banquet : n === 3 ? CFG.fx.triple : CFG.fx.double;
-  zoomPunch(fx.zoom, fx.zoomDur, x, y);
+  const key = n >= 4 ? 'banquet' : n === 3 ? 'triple' : 'double', fx = CFG.fx[key];
+  camEvent(key, x, y);
   slowMo(fx.slow, fx.slowDur);
   if (fx.hitstop) hitstop(fx.hitstop);
-  if (fx.shake) shake(fx.shake);
-  if (n >= 4) { for (const col of ['#ff4a8a', '#ffd400', '#4ae0ff', '#8aff5a']) sparkle(x, y, col, 12, 120); }
+  if (n >= 4) for (const col of ['#ff4a8a', '#ffd400', '#4ae0ff', '#8aff5a']) sparkle(x, y, col, 12, 120);
   Snd.multi(n);
 }
 
@@ -733,6 +811,7 @@ function endRound() {
   G.state = 'finale'; G.finaleT = 1.4;
   G.glotonT = 0;
   slowMo(CFG.fx.finale.slow, CFG.fx.finale.slowDur);
+  camEvent('finale', W / 2, H / 2);
   showBanner('¡TIEMPO!', '', CFG.colors.red, 1.4);
   Snd.timeUp();
 }
@@ -740,11 +819,9 @@ function endRound() {
 function showResults() {
   G.state = 'results'; G.resultsT = 0;
   if (G.score > G.best) { G.best = G.score; G.newBest = true; lsSet(LS_BEST, String(G.best)); }
-  // "Tu obra": el fondo con todas las manchas
-  const art = mk(W, H), g = art.getContext('2d');
-  g.drawImage(bg, 0, 0); g.drawImage(paint, 0, 0);
+  const M = CFG.cam.margin, art = mk(W, H), g = art.getContext('2d');
+  g.drawImage(bg, -M, -M); g.drawImage(paint, 0, 0);
   G.art = art; G.artFile = null;
-  // la imagen se prepara ya, así "guardar" funciona dentro del toque (iOS lo exige)
   const sc = 6, out = mk(W * sc, (H + 14) * sc), o = out.getContext('2d');
   o.imageSmoothingEnabled = false;
   const small = mk(W, H + 14), sg = small.getContext('2d');
@@ -758,9 +835,8 @@ function showResults() {
 function saveArt() {
   const f = G.artFile;
   if (!f) return;
-  if (navigator.canShare && navigator.canShare({ files: [f] })) {
-    navigator.share({ files: [f], title: 'Mi obra en Cucharazo' }).catch(() => {});
-  } else {
+  if (navigator.canShare && navigator.canShare({ files: [f] })) navigator.share({ files: [f], title: 'Mi obra en Cucharazo' }).catch(() => {});
+  else {
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -768,49 +844,50 @@ function saveArt() {
 }
 
 function pause() { if (G.state === 'play' || G.state === 'finale') { G.prev = G.state; G.state = 'paused'; } }
-function resume() { if (G.state === 'paused') { G.state = G.prev; } }
+function resume() { if (G.state === 'paused') G.state = G.prev; }
 function goMenu() { location.href = '../'; }
-function toggleFx() { S.reduced = !S.reduced; lsSet(LS_FX, S.reduced ? '1' : '0'); if (S.reduced) { S.slowT = S.zoomT = S.hitstop = S.shake = 0; } showBanner(S.reduced ? 'EFECTOS REDUCIDOS' : 'EFECTOS A FULL', '', '#ffffff', 1.1, 2); Snd.ui(); }
+function toggleFx() {
+  S.reduced = !S.reduced; lsSet(LS_FX, S.reduced ? '1' : '0');
+  if (S.reduced) { S.slowT = S.hitstop = 0; CAM.holds.length = 0; CAM.kx.v = CAM.ky.v = CAM.z.v = 0; }
+  showBanner(S.reduced ? 'EFECTOS REDUCIDOS' : 'EFECTOS A FULL', '', '#ffffff', 1.1, 2); Snd.ui();
+}
 function toggleMute() { Snd.muted = !Snd.muted; lsSet(LS_MUTE, Snd.muted ? '1' : '0'); if (Snd.out) Snd.out.gain.value = Snd.muted ? 0 : 0.35; Snd.ui(); }
 
 // =====================================================================
-//  Entrada (dedo o mouse)
+//  Entrada
 // =====================================================================
-function toInternal(e) { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; }
+function toScreen(e) { return [(e.clientX * DPRv - offX) / P, (e.clientY * DPRv - offY) / P]; }
 function hitBtn(x, y) { for (let i = btns.length - 1; i >= 0; i--) { const b = btns[i]; if (x >= b.x - 3 && x <= b.x + b.w + 3 && y >= b.y - 3 && y <= b.y + b.h + 3) return b; } return null; }
 
 cv.addEventListener('pointerdown', e => {
   Snd.unlock();
-  const [x, y] = toInternal(e);
+  const [x, y] = toScreen(e);
   const b = hitBtn(x, y);
   if (b) { pressed = b; return; }
   if (stroke) return;
   const t = now();
-  stroke = { id: ++strokeId, pid: e.pointerId, cuts: 0, lastCut: 0, lx: x, ly: y, juice: null, juiceT: 0, sx: x, sy: y, t0: t, px: x, py: y, pt: t, moved: 0 };
+  stroke = { id: ++strokeId, pid: e.pointerId, cuts: 0, lastCut: 0, lx: x, ly: y, juice: null, juiceT: 0, t0: t, px: x, py: y, pt: t, moved: 0, speed: 0 };
   trail.push({ x, y, t, col: CFG.colors.trail, brk: true });
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
 });
 cv.addEventListener('pointermove', e => {
   if (!stroke || e.pointerId !== stroke.pid) return;
-  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
   for (const ev of (evs.length ? evs : [e])) {
-    const [x, y] = toInternal(ev), t = now();
-    const dt = Math.max(1 / 240, t - stroke.pt);
-    stroke.moved += Math.hypot(x - stroke.px, y - stroke.py);
+    const [x, y] = toScreen(ev), t = now();
+    const dt = Math.max(1 / 240, t - stroke.pt), d = Math.hypot(x - stroke.px, y - stroke.py);
+    if (d < 0.3) continue;
+    stroke.moved += d;
     if (G.state !== 'paused' && G.state !== 'results') trySegment(stroke.px, stroke.py, x, y, dt);
-    const sp = Math.hypot(x - stroke.px, y - stroke.py) / dt;
-    if (sp > 400) Snd.swipe();
+    stroke.speed = lerp(stroke.speed, d / dt, 0.5);
+    if (stroke.speed > 400) Snd.swipe();
     const col = G.glotonT > 0 ? CFG.colors.trailGold : stroke.juiceT > 0 ? stroke.juice : CFG.colors.trail;
     trail.push({ x, y, t, col });
     stroke.px = x; stroke.py = y; stroke.pt = t;
   }
 });
 function endPointer(e) {
-  if (pressed) {
-    const [x, y] = toInternal(e);
-    if (hitBtn(x, y) === pressed) pressed.act();
-    pressed = null; return;
-  }
+  if (pressed) { const [x, y] = toScreen(e); if (hitBtn(x, y) === pressed) pressed.act(); pressed = null; return; }
   if (!stroke || e.pointerId !== stroke.pid) return;
   if (stroke.cuts >= 2) evaluateMulti();
   const tap = stroke.moved < 8 && now() - stroke.t0 < 0.4;
@@ -819,7 +896,7 @@ function endPointer(e) {
 }
 cv.addEventListener('pointerup', endPointer);
 cv.addEventListener('pointercancel', e => { pressed = null; if (stroke && e.pointerId === stroke.pid) stroke = null; });
-document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
 document.addEventListener('gesturestart', e => e.preventDefault());
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 document.addEventListener('keydown', e => {
@@ -829,13 +906,10 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'm' || e.key === 'M') toggleMute();
   else if (e.key === ' ' || e.key === 'Enter') onTap();
 });
-function onTap() {
-  if (G.state === 'title') startGame();
-  else if (G.state === 'paused') resume();
-}
+function onTap() { if (G.state === 'title') startGame(); else if (G.state === 'paused') resume(); }
 
 // =====================================================================
-//  Sonido (Web Audio, sin archivos). En cámara lenta baja tono y velocidad.
+//  Sonido (Web Audio). En cámara lenta baja tono y velocidad.
 // =====================================================================
 const Snd = {
   ac: null, out: null, lp: null, noise: null, muted: lsGet(LS_MUTE) === '1', rate: 1, lpOn: false, lastSwipe: 0,
@@ -860,7 +934,7 @@ const Snd = {
     const t = this.ac.currentTime + delay, o = this.ac.createOscillator(), g = this.ac.createGain();
     o.type = type; o.frequency.setValueAtTime(f, t);
     if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g); g.connect(this.out); o.start(t); o.stop(t + dur + 0.03);
   },
   hiss(dur, vol, f0, f1, type = 'bandpass', q = 1, delay = 0) {
@@ -869,7 +943,7 @@ const Snd = {
     const t = this.ac.currentTime + delay, s = this.ac.createBufferSource(), fl = this.ac.createBiquadFilter(), g = this.ac.createGain();
     s.buffer = this.noise; s.playbackRate.value = r;
     fl.type = type; fl.Q.value = q; fl.frequency.setValueAtTime(f0 * r, t); fl.frequency.exponentialRampToValueAtTime(Math.max(40, f1 * r), t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     s.connect(fl); fl.connect(g); g.connect(this.out); s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.05);
   },
   setSlow(ts) {
@@ -878,14 +952,21 @@ const Snd = {
     const on = amt > 0.05;
     if (this.ac && on !== this.lpOn) { this.lpOn = on; this.lp.frequency.setTargetAtTime(on ? 1500 : 18000, this.ac.currentTime, on ? 0.03 : 0.15); }
   },
-  swipe() { if (!this.ac) return; const t = this.ac.currentTime; if (t - this.lastSwipe < 0.14) return; this.lastSwipe = t; this.hiss(0.12, 0.1, 900, 2600, 'bandpass', 0.8); },
-  cut(size) {
-    this.hiss(0.14, 0.32, 2400 - size * 1400, 350, 'lowpass', 1);
-    this.tone(170 - size * 90 + rand(-12, 12), 0.12, 'sine', 0.35, 55);
-    this.tone(rand(550, 750) * (1.5 - size * 0.6), 0.05, 'triangle', 0.1, 300);
+  swipe() { // "fiuu" del aire
+    if (!this.ac) return; const t = this.ac.currentTime; if (t - this.lastSwipe < 0.16) return; this.lastSwipe = t;
+    this.hiss(0.16, 0.12, 700, 3200, 'bandpass', 1.2);
+  },
+  cut(size) { // golpe seco: filo agudo + chapoteo + golpe grave
+    this.hiss(0.05, 0.28, 6000, 3500, 'highpass', 0.7);
+    this.hiss(0.18 + size * 0.08, 0.34, 2600 - size * 1400, 300, 'lowpass', 1.5, 0.01);
+    this.tone(170 - size * 90 + rand(-12, 12), 0.13, 'sine', 0.38, 50);
+    this.tone(rand(550, 750) * (1.5 - size * 0.6), 0.05, 'triangle', 0.1, 280, 0.015);
   },
   perfect() { this.tone(1568, 0.12, 'triangle', 0.18); this.tone(2349, 0.2, 'sine', 0.12, 0, 0.04); },
-  multi(n) { for (let k = 0; k < Math.min(n + 1, 7); k++) this.tone(523 * Math.pow(1.19, k), 0.08, 'square', 0.1, 0, k * 0.05); },
+  multi(n) { // ráfaga más larga que crece con el combo
+    for (let k = 0; k < Math.min(n + 2, 8); k++) this.tone(523 * Math.pow(1.19, k), 0.09, 'square', 0.1, 0, k * 0.05);
+    this.hiss(0.5 + n * 0.05, 0.12, 2000, 8000, 'bandpass', 0.8, 0.05);
+  },
   blub() { this.tone(260, 0.12, 'sine', 0.22, 680); this.tone(420, 0.1, 'sine', 0.12, 980, 0.06); },
   pop() { this.tone(900, 0.05, 'sine', 0.22, 1900); this.hiss(0.03, 0.12, 3000, 3000, 'highpass', 1); },
   golden() { [1047, 1319, 1568, 2093, 2637].forEach((f, k) => this.tone(f, 0.14, 'triangle', 0.15, 0, k * 0.05)); },
@@ -893,7 +974,7 @@ const Snd = {
   sizzle() { this.hiss(0.8, 0.28, 4000, 2000, 'highpass', 0.7); this.tone(110, 0.4, 'sawtooth', 0.14, 55); },
   bleh() { this.tone(220, 0.5, 'sawtooth', 0.16, 70); this.hiss(0.25, 0.3, 600, 200, 'lowpass', 1); },
   gloton() { [392, 494, 587, 784, 988].forEach((f, k) => { this.tone(f, 0.18, 'square', 0.12, 0, k * 0.07); this.tone(f * 1.5, 0.18, 'triangle', 0.08, 0, k * 0.07); }); },
-  tick() { this.tone(1200, 0.03, 'square', 0.07); },
+  tick(last) { this.tone(last ? 1400 : 1100, 0.035, 'square', last ? 0.1 : 0.06); },
   timeUp() { this.tone(784, 0.15, 'square', 0.18); this.tone(523, 0.45, 'square', 0.18, 0, 0.15); },
   streakLost() { this.tone(420, 0.25, 'triangle', 0.14, 200); },
   start() { [523, 659, 784].forEach((f, k) => this.tone(f, 0.08, 'square', 0.12, 0, k * 0.06)); },
@@ -907,7 +988,7 @@ function physics(dt) {
   for (let i = fruits.length - 1; i >= 0; i--) {
     const f = fruits[i];
     if (!f.alive) { fruits.splice(i, 1); continue; }
-    f.vy += f.g * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.rot += f.vrot * dt;
+    f.vy += f.g * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.rot += f.vrot * dt; f.hitT += dt;
     if (f.y < H - f.R) f.seen = true;
     if (f.def.golden && Math.random() < 0.4) sparkle(f.x + rand(-f.R, f.R), f.y + rand(-f.R, f.R), CFG.colors.gold, 1, 15);
     if (f.y > H + f.R + 6 && f.vy > 0) {
@@ -924,10 +1005,11 @@ function physics(dt) {
     const p = parts[i];
     p.life -= dt;
     if (p.life <= 0) {
-      if (p.stamp && p.x >= 0 && p.y >= 0 && p.x < W && p.y < H) { pctx.fillStyle = p.col; pctx.fillRect(p.x | 0, p.y | 0, p.s, p.s); }
+      if (p.stamp && p.x >= 0 && p.y >= 0 && p.x < W && p.y < H) { pctx.fillStyle = p.col; pctx.fillRect(p.x | 0, p.y | 0, Math.min(p.s, 2), Math.min(p.s, 2)); }
       parts[i] = parts[parts.length - 1]; parts.pop(); continue;
     }
-    p.vy += GACC * 0.6 * p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= Math.pow(0.6, dt);
+    p.vy += GACC * 0.75 * p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt;
   }
   for (let i = drips.length - 1; i >= 0; i--) {
     const d = drips[i];
@@ -942,7 +1024,7 @@ function physics(dt) {
   for (let i = rings.length - 1; i >= 0; i--) { rings[i].t += dt; if (rings[i].t >= rings[i].life) rings.splice(i, 1); }
   for (let i = bubbles.length - 1; i >= 0; i--) {
     const b = bubbles[i];
-    b.t += dt; b.y -= CFG.fx.bubbleRise * dt; b.x += Math.sin(b.t * 5 + b.ph) * 12 * dt;
+    b.t += dt; b.y -= CFG.fx.bubbleRise * dt * clamp(b.t * 3, 0, 1); b.x += Math.sin(b.t * 5 + b.ph) * 12 * dt;
     if (b.t >= b.life) { popBubble(b.x, b.y, b.r); bubbles.splice(i, 1); }
   }
 }
@@ -953,12 +1035,14 @@ function update(rdt) {
   S.ts = active ? updateTimeScale(rdt) : 1;
   const wdt = rdt * S.ts;
   Snd.setSlow(S.ts);
-  if (S.shake > 0) { S.shake *= Math.exp(-CFG.fx.shakeDecay * rdt); if (S.shake < 0.2) S.shake = 0; }
-  if (S.zoomT > 0) S.zoomT -= rdt;
-  if (G.hudPulse > 0) G.hudPulse -= rdt;
+  updateCamera(rdt);   // la cámara siempre en tiempo real: responde aunque haya cámara lenta
   if (G.burnT > 0) G.burnT -= rdt;
   if (G.eggT > 0) G.eggT -= rdt;
+  G.scoreT += rdt; G.multT += rdt; G.secT += rdt;
+  G.disp += (G.score - G.disp) * Math.min(1, rdt * 14);
+  if (Math.abs(G.score - G.disp) < 0.5) G.disp = G.score;
   if (banner) { banner.t += rdt; if (banner.t >= banner.life) banner = null; }
+  for (let i = flashes.length - 1; i >= 0; i--) { flashes[i].t += rdt; if (flashes[i].t >= flashes[i].life) flashes.splice(i, 1); }
   if (stroke) {
     if (stroke.juiceT > 0) stroke.juiceT -= rdt;
     if (stroke.cuts >= 2 && now() - stroke.lastCut > CFG.multicut.window) evaluateMulti();
@@ -970,11 +1054,12 @@ function update(rdt) {
   switch (G.state) {
     case 'title':
       G.spawnT -= wdt;
-      if (G.spawnT <= 0) { G.spawnT = CFG.spawn.titleGap; spawnFruit(pickKind() === 'uva' ? 'naranja' : pickKind()); }
+      if (G.spawnT <= 0) { G.spawnT = CFG.spawn.titleGap; const k = pickKind(); spawnFruit(k === 'uva' ? 'naranja' : k); }
       break;
     case 'play': {
       G.timeLeft -= wdt;
-      if (G.timeLeft <= 5 && G.timeLeft > 0 && Math.ceil(G.timeLeft) !== G.lastTick) { G.lastTick = Math.ceil(G.timeLeft); Snd.tick(); }
+      const sec = Math.ceil(G.timeLeft);
+      if (sec !== G.lastSec) { G.lastSec = sec; G.secT = 0; if (sec <= 5 && sec > 0) Snd.tick(sec <= 3); }
       if (G.glotonT > 0) G.glotonT -= wdt;
       G.spawnT -= wdt;
       if (G.spawnT <= 0) {
@@ -982,7 +1067,6 @@ function update(rdt) {
         G.spawnT = G.glotonT > 0 ? CFG.spawn.glotonGap : lerp(CFG.spawn.startGap, CFG.spawn.endGap, prog) * rand(0.8, 1.2);
         spawnWave();
       }
-      // la racha se corta si pasa mucho sin cortar habiendo frutas en pantalla
       let anyFruit = false;
       for (const f of fruits) if (f.alive && !f.def.hazard && f.seen) { anyFruit = true; break; }
       if (!anyFruit) G.lastCut = Math.max(G.lastCut, G.rt - CFG.streak.timeout * 0.5);
@@ -1005,8 +1089,8 @@ function update(rdt) {
 // =====================================================================
 //  Dibujo
 // =====================================================================
-function drawSprite(g, c, cx, cy, x, y, rot) {
-  g.save(); g.translate(Math.round(x), Math.round(y)); g.rotate(rot); g.drawImage(c, -Math.round(cx), -Math.round(cy)); g.restore();
+function drawSprite(g, c, cx, cy, x, y, rot, sx = 1, sy = 1) {
+  g.save(); g.translate(x, y); g.rotate(rot); if (sx !== 1 || sy !== 1) g.scale(sx, sy); g.drawImage(c, -Math.round(cx), -Math.round(cy)); g.restore();
 }
 function ringPix(g, x, y, r, col) {
   g.fillStyle = col;
@@ -1014,9 +1098,28 @@ function ringPix(g, x, y, r, col) {
   for (let i = 0; i < n; i++) { const a = i / n * TAU; g.fillRect(Math.round(x + Math.cos(a) * r), Math.round(y + Math.sin(a) * r), 1, 1); }
 }
 
-function drawWorld() {
-  const g = wctx;
-  g.drawImage(bg, 0, 0);
+// Destello del corte: una rajadura de luz que cruza la fruta y se afina
+function drawFlashes(g) {
+  for (const F of flashes) {
+    const k = F.t / F.life, thin = Math.pow(1 - k, 1.5), grow = 0.6 + 0.4 * springStep(F.t, 9, 0.6);
+    const half = F.len / 2 * grow, steps = Math.ceil(F.len);
+    for (let pass = 0; pass < 2; pass++) {
+      g.globalAlpha = pass ? 1 : 0.45 * thin;
+      g.fillStyle = pass ? '#ffffff' : F.col;
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps, s = (u * 2 - 1) * half;
+        const w = (pass ? F.w : F.w + 2.5) * thin * Math.sin(Math.PI * u);
+        if (w < 0.4) continue;
+        g.fillRect(F.x + F.dx * s - w / 2, F.y + F.dy * s - w / 2, w, w);
+      }
+    }
+    g.globalAlpha = 1;
+  }
+}
+
+function drawWorld(g) {
+  const M = CFG.cam.margin;
+  g.drawImage(bg, -M, -M);
   g.drawImage(paint, 0, 0);
   for (const d of drips) { g.fillStyle = d.col; g.fillRect(d.x, d.y + 1, d.w, 2); }
   for (const L of licks) { const k = L.t / L.life; lickStroke(g, L, 1 - k * k, true); }
@@ -1024,42 +1127,95 @@ function drawWorld() {
   for (const f of fruits) {
     if (!f.alive) continue;
     if (f.def.golden) { g.globalAlpha = 0.5 + 0.3 * Math.sin(G.rt * 10); ringPix(g, f.x, f.y, f.R + 3, CFG.colors.gold); g.globalAlpha = 1; }
-    drawSprite(g, f.cv, f.cx, f.cy, f.x, f.y, f.rot);
+    // pequeño "aplastón" con rebote cuando recibe un golpe y sigue entera (sandía, coco)
+    const sq = f.hitT < 0.5 ? 0.18 * (1 - springStep(f.hitT, 5, 0.3)) : 0;
+    drawSprite(g, f.cv, f.cx, f.cy, f.x, f.y, f.rot, 1 + sq, 1 - sq);
   }
-  for (const p of parts) { g.globalAlpha = Math.min(1, p.life * 3); g.fillStyle = p.col; g.fillRect(p.x | 0, p.y | 0, p.s, p.s); }
+  drawFlashes(g);
+  for (const p of parts) {
+    g.globalAlpha = Math.min(1, p.life * 3); g.fillStyle = p.col;
+    if (p.s >= 3) { g.fillRect(p.x - 1.5, p.y - 0.5, 3, 1); g.fillRect(p.x - 0.5, p.y - 1.5, 1, 3); g.fillStyle = '#ffffff'; g.globalAlpha *= 0.7; g.fillRect(p.x - 0.5, p.y - 1.5, 1, 1); }
+    else g.fillRect(p.x, p.y, p.s, p.s);
+  }
   g.globalAlpha = 1;
   for (const r of rings) { const k = r.t / r.life; g.globalAlpha = 1 - k; ringPix(g, r.x, r.y, r.r * (1 + k * 0.6), r.col); }
   g.globalAlpha = 1;
+  const ts = CFG.fx.textSpring;
   for (const p of popups) {
-    const k = p.t / p.life;
-    g.globalAlpha = k > 0.6 ? 1 - (k - 0.6) / 0.4 : 1;
-    drawText(g, p.text, p.x, p.y - k * 14, p.sc, p.col, 'center');
+    const k = p.t / p.life, s = springStep(p.t, ts.f, ts.z), rise = 1 - Math.pow(1 - Math.min(1, k * 1.4), 3);
+    g.globalAlpha = k > 0.7 ? 1 - (k - 0.7) / 0.3 : 1;
+    drawText(g, p.text, p.x, p.y - rise * 14, p.sc, p.col, 'center', CFG.colors.shadow, s);
   }
   g.globalAlpha = 1;
+  const bs = CFG.fx.bubbleSpring;
   for (const b of bubbles) {
-    const k = b.t;
-    const s = k < 0.15 ? (u => 1 + 2.7 * Math.pow(u - 1, 3) + 1.7 * Math.pow(u - 1, 2))(k / 0.15) : 1;
-    const wob = Math.sin(b.t * 11 + b.ph) * 0.07;
+    // aparece con resorte, tiembla, y justo antes de explotar se infla un poco
+    let s = springStep(b.t, bs.f, bs.z);
+    const end = b.life - b.t; if (end < 0.12) s *= 1 + (0.12 - end) * 2.2;
+    const wob = Math.sin(b.t * 11 + b.ph) * 0.06;
     const w = b.spr.width * s * (1 + wob), h = b.spr.height * s * (1 - wob);
-    g.drawImage(b.spr, Math.round(b.x - w / 2), Math.round(b.y - h / 2), Math.round(w), Math.round(h));
+    if (w > 0.5) g.drawImage(b.spr, b.x - w / 2, b.y - h / 2, w, h);
   }
 }
 
-function drawTrail(g) {
-  const tN = now(), life = CFG.swipe.trailLife;
-  for (let i = 1; i < trail.length; i++) {
-    const a = trail[i - 1], b = trail[i];
-    if (b.brk) continue;
-    const k = 1 - (tN - b.t) / life;
-    if (k <= 0) continue;
-    const w = Math.max(1, Math.round(1 + k * CFG.swipe.trailWidth));
-    const len = Math.hypot(b.x - a.x, b.y - a.y), steps = Math.max(1, Math.ceil(len));
-    g.fillStyle = b.col;
-    for (let s = 0; s <= steps; s++) { const u = s / steps; g.fillRect(Math.round(a.x + (b.x - a.x) * u - w / 2), Math.round(a.y + (b.y - a.y) * u - w / 2), w, w); }
-    if (k > 0.5) { g.fillStyle = '#ffffff'; g.globalAlpha = 0.7; g.fillRect(Math.round(b.x - 1), Math.round(b.y - w / 2), 1, 1); g.globalAlpha = 1; }
+// Estela de la cuchara: cinta suavizada (Catmull-Rom), afinada en las puntas,
+// más gruesa cuanto más rápido, con brillo de color, núcleo blanco y destello en la punta
+function catmull(p0, p1, p2, p3, t) {
+  const t2 = t * t, t3 = t2 * t;
+  return 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+}
+const smX = [], smY = [], smT = [], smC = [];
+function drawRibbon(g, pts, tN, maxW) {
+  smX.length = smY.length = smT.length = smC.length = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const n = Math.max(1, Math.ceil(Math.hypot(p2.x - p1.x, p2.y - p1.y) / 1.2));
+    for (let k = 0; k < n; k++) {
+      const t = k / n;
+      smX.push(catmull(p0.x, p1.x, p2.x, p3.x, t)); smY.push(catmull(p0.y, p1.y, p2.y, p3.y, t));
+      smT.push(lerp(p1.t, p2.t, t)); smC.push(p2.col);
+    }
   }
+  const last = pts[pts.length - 1];
+  smX.push(last.x); smY.push(last.y); smT.push(last.t); smC.push(last.col);
+  const n = smX.length;
+  if (n < 2) return;
+  const life = CFG.swipe.trailLife;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < n; i++) {
+      const u = i / (n - 1);
+      const age = clamp(1 - (tN - smT[i]) / life, 0, 1);
+      const taper = u < 0.88 ? Math.pow(u / 0.88, 1.1) : 0.3 + 0.7 * (1 - u) / 0.12;
+      const w = maxW * taper * (0.35 + 0.65 * age);
+      if (w < 0.5) continue;
+      let ww;
+      if (pass === 0) { g.globalAlpha = 0.3 * age; g.fillStyle = smC[i] === CFG.colors.trail ? CFG.colors.trailGlow : smC[i]; ww = w + 2.5; }
+      else if (pass === 1) { g.globalAlpha = 0.9; g.fillStyle = smC[i]; ww = w; }
+      else { if (w < 2.4) continue; g.globalAlpha = 1; g.fillStyle = '#ffffff'; ww = Math.max(1, w - 2.2); }
+      g.fillRect(smX[i] - ww / 2, smY[i] - ww / 2, ww, ww);
+    }
+  }
+  g.globalAlpha = 1;
+}
+
+function drawTrail(g) {
+  const tN = now();
+  let run = [];
+  const speed = stroke ? stroke.speed : 0;
+  const maxW = clamp(1.6 + speed / 220, 1.6, CFG.swipe.trailWidth);
+  for (const p of trail) {
+    if (p.brk && run.length) { if (run.length > 1) drawRibbon(g, run, tN, maxW); run = []; }
+    run.push(p);
+  }
+  if (run.length > 1) drawRibbon(g, run, tN, maxW);
   if (stroke && trail.length > 1 && G.state !== 'results') {
     const b = trail[trail.length - 1], a = trail[Math.max(0, trail.length - 4)];
+    if (speed > 300) { // destello en estrella en la punta
+      const L = 2 + Math.min(4, speed / 300), sp = G.rt * 20;
+      g.fillStyle = '#ffffff'; g.globalAlpha = 0.9;
+      for (let k = 0; k < 4; k++) { const ang = sp + k * Math.PI / 2; for (let s = 1; s <= L; s++) g.fillRect(b.x + Math.cos(ang) * s - 0.5, b.y + Math.sin(ang) * s - 0.5, 1, 1); }
+      g.globalAlpha = 1;
+    }
     const ang = Math.atan2(b.y - a.y, b.x - a.x) + Math.PI / 2;
     drawSprite(g, SPOON, 3.5, 3.5, b.x, b.y, (a === b) ? 0 : ang);
   }
@@ -1077,26 +1233,26 @@ function frameBorder(g, col, alpha) {
 
 function button(g, x, y, w, h, label, act, col = '#ffd400', sc = 1) {
   x = Math.round(x); y = Math.round(y);
-  const press = pressed && pressed.x === x && pressed.y === y;
+  const press = pressed && pressed.x === x && pressed.y === y, o = press ? 1 : 0;
   g.fillStyle = '#120c18'; g.fillRect(x + 1, y + 2, w, h);
-  g.fillStyle = press ? '#3a2a4a' : '#2a1f38'; g.fillRect(x, y + (press ? 1 : 0), w, h);
+  g.fillStyle = press ? '#3a2a4a' : '#2a1f38'; g.fillRect(x, y + o, w, h);
   g.fillStyle = col;
-  g.fillRect(x, y + (press ? 1 : 0), w, 1); g.fillRect(x, y + h - 1 + (press ? 1 : 0), w, 1); g.fillRect(x, y + (press ? 1 : 0), 1, h); g.fillRect(x + w - 1, y + (press ? 1 : 0), 1, h);
-  if (typeof label === 'function') label(g, x, y + (press ? 1 : 0), w, h);
-  else drawText(g, label, x + w / 2, y + (h - 5 * sc) / 2 + (press ? 1 : 0), sc, col, 'center');
+  g.fillRect(x, y + o, w, 1); g.fillRect(x, y + h - 1 + o, w, 1); g.fillRect(x, y + o, 1, h); g.fillRect(x + w - 1, y + o, 1, h);
+  if (typeof label === 'function') label(g, x, y + o, w, h);
+  else drawText(g, label, x + w / 2, y + (h - 5 * sc) / 2 + o, sc, col, 'center');
   btns.push({ x, y, w, h, act });
 }
 
 function iconBtns(g, withPause) {
   const s = 13, y = safe.t + 3;
   let x = W - safe.r - s - 3;
-  button(g, x, y, s, s, (g2, bx, by) => { // sonido
+  button(g, x, y, s, s, (g2, bx, by) => {
     g2.fillStyle = '#ffffff'; g2.fillRect(bx + 3, by + 5, 2, 3); g2.fillRect(bx + 5, by + 4, 1, 5); g2.fillRect(bx + 6, by + 3, 1, 7);
     if (Snd.muted) { g2.fillStyle = CFG.colors.red; for (let i = 0; i < 4; i++) { g2.fillRect(bx + 8 + i, by + 4 + i, 1, 1); g2.fillRect(bx + 11 - i, by + 4 + i, 1, 1); } }
     else { g2.fillRect(bx + 8, by + 5, 1, 3); g2.fillRect(bx + 10, by + 4, 1, 5); }
   }, toggleMute, '#c8b8e8');
   x -= s + 3;
-  button(g, x, y, s, s, (g2, bx, by) => { // efectos
+  button(g, x, y, s, s, (g2, bx, by) => {
     drawText(g2, 'FX', bx + s / 2, by + 4, 1, S.reduced ? '#6a5a80' : CFG.colors.gold, 'center');
     if (S.reduced) { g2.fillStyle = CFG.colors.red; for (let i = 0; i < 9; i++) g2.fillRect(bx + 2 + i, by + 10 - i, 1, 1); }
   }, toggleFx, '#c8b8e8');
@@ -1107,21 +1263,24 @@ function iconBtns(g, withPause) {
 }
 
 function drawHud(g) {
-  const C = CFG.colors, t = safe.t + 4, l = safe.l + 4;
-  drawText(g, String(G.score), l, t, 2, C.text);
+  const C = CFG.colors, t = safe.t + 4, l = safe.l + 4, ts = CFG.fx.textSpring;
+  // puntaje que "rueda" y salta con rebote en cada suma
+  const sBump = 1 + G.scoreAmp * (1 - springStep(G.scoreT, 4.5, 0.3));
+  const sTxt = String(Math.round(G.disp)), sw = textW(sTxt, 2);
+  drawText(g, sTxt, l + sw / 2, t, 2, C.text, 'center', C.shadow, sBump);
   drawText(g, 'MEJOR ' + Math.max(G.best, G.score), l, t + 13, 1, C.dim);
-  // multiplicador en burbuja
   const m = multiplier();
   if (m > 1) {
     const [bx, by] = hudBubblePos();
-    const pulse = G.hudPulse > 0 ? 1 + G.hudPulse * 1.2 : 1, wob = Math.sin(G.rt * 6) * 0.06;
+    const pulse = 1 + 0.5 * (1 - springStep(G.multT, 4, 0.3)), wob = Math.sin(G.rt * 6) * 0.06;
     const spr = bubbleSprite(9, 'X' + m, 1), w = spr.width * pulse * (1 + wob), h = spr.height * pulse * (1 - wob);
-    g.drawImage(spr, Math.round(bx - w / 2), Math.round(by - h / 2), Math.round(w), Math.round(h));
+    g.drawImage(spr, bx - w / 2, by - h / 2, w, h);
   }
-  // tiempo
-  const tl = Math.ceil(G.timeLeft), low = G.timeLeft <= 10;
-  const tc = low ? (G.timeLeft <= 5 && Math.sin(G.rt * TAU * 2) > 0 ? '#ffffff' : C.red) : C.text;
-  drawText(g, String(tl), W / 2, t, 3, tc, 'center');
+  // reloj 0:59 que late con rebote cada segundo; en los últimos 10 se pone rojo y late más
+  const tl = Math.max(0, Math.ceil(G.timeLeft)), low = G.timeLeft <= 10, last = G.timeLeft <= 5;
+  const tTxt = Math.floor(tl / 60) + ':' + String(tl % 60).padStart(2, '0');
+  const tBump = 1 + (last ? 0.45 : low ? 0.22 : 0.08) * (1 - springStep(G.secT, ts.f, ts.z));
+  drawText(g, tTxt, W / 2, t, 3, low ? C.red : C.gold, 'center', C.shadow, tBump);
   if (G.streak >= 2) drawText(g, 'RACHA ' + G.streak, W / 2, t + 19, 1, G.streak >= 30 ? C.gold : '#ff9ad8', 'center');
   if (G.glotonT > 0) {
     const bw = 50, k = G.glotonT / CFG.gloton.dur;
@@ -1133,35 +1292,36 @@ function drawHud(g) {
 
 function drawBanner(g) {
   if (!banner) return;
-  const b = banner, k = b.t / b.life;
-  const pop = b.t < 0.18 ? (u => 1 + 2.7 * Math.pow(u - 1, 3) + 1.7 * Math.pow(u - 1, 2))(b.t / 0.18) : 1;
+  const b = banner, k = b.t / b.life, sp = CFG.fx.textSpring;
   g.globalAlpha = k > 0.8 ? 1 - (k - 0.8) / 0.2 : 1;
   const str = norm(b.text), sc = b.sc;
-  let total = textW(b.text, sc), x = W / 2 - total / 2 * pop;
+  let x = W / 2 - textW(b.text, sc) / 2;
   const y0 = H * 0.32;
+  // cada letra entra con su propio resorte, una detrás de otra
   for (let i = 0; i < str.length; i++) {
-    const ch = str[i], c = textCanvas(ch, sc, b.col, CFG.colors.shadow);
-    const cw = textW(ch, sc), wave = Math.sin(b.t * 9 + i * 0.7) * 2;
-    g.drawImage(c, Math.round(x), Math.round(y0 + wave - c.height * pop / 2), Math.round(c.width * pop), Math.round(c.height * pop));
-    x += (cw + sc) * pop;
+    const ch = str[i], c = textCanvas(ch, sc, b.col, CFG.colors.shadow), cw = textW(ch, sc);
+    const s = springStep(b.t - i * 0.03, sp.f, sp.z), wave = Math.sin(b.t * 9 + i * 0.7) * 1.5;
+    const w = c.width * s, h = c.height * s;
+    if (w > 0.3) g.drawImage(c, x + c.width / 2 - w / 2, y0 + wave - h / 2, w, h);
+    x += cw + sc;
   }
-  if (b.sub) drawText(g, b.sub, W / 2, y0 + 5 * sc, 1, '#ffffff', 'center');
+  if (b.sub) { const s = springStep(b.t - 0.15, sp.f, sp.z); drawText(g, b.sub, W / 2, y0 + 5 * sc, 1, '#ffffff', 'center', CFG.colors.shadow, s); }
   g.globalAlpha = 1;
 }
 
 function drawTitle(g) {
-  const C = CFG.colors;
-  const title = 'CUCHARAZO', sc = Math.max(2, Math.floor((W - 12) / textW(title, 1)));
+  const C = CFG.colors, title = 'CUCHARAZO', sc = Math.max(2, Math.floor((W - 12) / textW(title, 1)));
   let x = W / 2 - textW(title, sc) / 2;
-  const y = H * 0.2;
+  const y = H * 0.2, sp = CFG.fx.textSpring;
   for (let i = 0; i < title.length; i++) {
     const ch = title[i], c = textCanvas(ch, sc, i % 2 ? '#ff6a8a' : C.gold, C.shadow);
-    g.drawImage(c, Math.round(x), Math.round(y + Math.sin(G.rt * 4 + i * 0.6) * 3));
+    const s = springStep(G.rt - 0.2 - i * 0.06, sp.f, sp.z), w = c.width * s, h = c.height * s;
+    if (w > 0.3) g.drawImage(c, x + c.width / 2 - w / 2, y + Math.sin(G.rt * 4 + i * 0.6) * 3 + c.height / 2 - h / 2, w, h);
     x += textW(ch, sc) + sc;
   }
   drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, y + sc * 5 + 10, 1, '#ffffff', 'center');
-  const lines = ['DESLIZA EL DEDO PARA CORTAR', 'VARIAS DE UN TRAZO = COMBO', 'SIN PARAR = RACHA Y MULTIPLICADOR', 'OJO CON EL AJI Y EL HUEVO'];
-  lines.forEach((s, i) => drawText(g, s, W / 2, H * 0.58 + i * 10, 1, C.dim, 'center'));
+  ['DESLIZA EL DEDO PARA CORTAR', 'VARIAS DE UN TRAZO = COMBO', 'SIN PARAR = RACHA Y MULTIPLICADOR', 'OJO CON EL AJI Y EL HUEVO']
+    .forEach((s, i) => drawText(g, s, W / 2, H * 0.58 + i * 10, 1, C.dim, 'center'));
   g.globalAlpha = 0.55 + 0.45 * Math.sin(G.rt * TAU * 0.8);
   drawText(g, 'TOCA PARA JUGAR', W / 2, H * 0.78, 2, '#ffffff', 'center');
   g.globalAlpha = 1;
@@ -1180,21 +1340,23 @@ function drawPause(g) {
 }
 
 function drawResults(g) {
-  const C = CFG.colors, t = Math.min(1, G.resultsT / 0.5), e = 1 - Math.pow(1 - t, 3);
-  g.fillStyle = '#0a0610'; g.globalAlpha = 0.85 * e; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+  const C = CFG.colors, sp = CFG.fx.textSpring, e = springStep(G.resultsT, 2.2, 0.55);
+  g.fillStyle = '#0a0610'; g.globalAlpha = 0.85 * clamp(G.resultsT * 3, 0, 1); g.fillRect(0, 0, W, H); g.globalAlpha = 1;
   let y = safe.t + 8;
-  drawText(g, 'TU OBRA', W / 2, y, 3, C.gold, 'center');
+  drawText(g, 'TU OBRA', W / 2, y, 3, C.gold, 'center', C.shadow, springStep(G.resultsT - 0.05, sp.f, sp.z));
   y += 22;
-  // cuadro con el fondo manchado
-  const sc = 0.5 * (0.85 + 0.15 * e), tw = Math.round(W * sc), th = Math.round(H * sc), tx = Math.round(W / 2 - tw / 2);
-  g.fillStyle = '#4a2a10'; g.fillRect(tx - 4, y - 4, tw + 8, th + 8);
-  g.fillStyle = '#8a5a2a'; g.fillRect(tx - 3, y - 3, tw + 6, th + 6);
-  g.fillStyle = '#c08040'; g.fillRect(tx - 3, y - 3, tw + 6, 1);
-  if (G.art) g.drawImage(G.art, tx, y, tw, th);
-  y += th + 10;
-  drawText(g, String(G.score), W / 2, y, 3, '#ffffff', 'center');
+  const sc = 0.5 * e, tw = W * sc, th = H * sc, tx = W / 2 - tw / 2, cy = y + H * 0.25;
+  if (tw > 2) {
+    const ty = cy - th / 2;
+    g.fillStyle = '#4a2a10'; g.fillRect(tx - 4, ty - 4, tw + 8, th + 8);
+    g.fillStyle = '#8a5a2a'; g.fillRect(tx - 3, ty - 3, tw + 6, th + 6);
+    g.fillStyle = '#c08040'; g.fillRect(tx - 3, ty - 3, tw + 6, 1);
+    if (G.art) g.drawImage(G.art, tx, ty, tw, th);
+  }
+  y += H * 0.5 + 10;
+  drawText(g, String(G.score), W / 2, y, 3, '#ffffff', 'center', C.shadow, springStep(G.resultsT - 0.3, sp.f, sp.z));
   y += 18;
-  if (G.newBest) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 6); drawText(g, '¡NUEVO RECORD!', W / 2, y, 1, '#5dffb0', 'center'); g.globalAlpha = 1; }
+  if (G.newBest) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 6); drawText(g, '¡NUEVO RECORD!', W / 2, y, 1, '#5dffb0', 'center', C.shadow, springStep(G.resultsT - 0.5, sp.f, sp.z)); g.globalAlpha = 1; }
   else drawText(g, 'MEJOR ' + G.best, W / 2, y, 1, C.dim, 'center');
   y += 10;
   drawText(g, 'RACHA MAX ' + G.maxStreak + '   FRUTAS ' + G.fruitsCut, W / 2, y, 1, '#ffffff', 'center');
@@ -1210,22 +1372,19 @@ function drawResults(g) {
 
 function render() {
   btns = [];
-  drawWorld();
-  // cámara: zoom de impacto + sacudida (en pixeles enteros)
-  const z = zoomValue();
-  let sx = 0, sy = 0;
-  if (S.shake > 0) { sx = Math.round(rand(-S.shake, S.shake)); sy = Math.round(rand(-S.shake, S.shake)); }
-  S.z = z; S.ox = Math.round(S.zx * (1 - z)) + sx; S.oy = Math.round(S.zy * (1 - z)) + sy;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = '#120c18'; ctx.fillRect(0, 0, W, H);
-  ctx.setTransform(z, 0, 0, z, S.ox, S.oy);
-  ctx.drawImage(wc, 0, 0);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  // capas de pantalla
+  ctx.fillStyle = '#120c18'; ctx.fillRect(0, 0, devW, devH);
+  // mundo con la cámara (zoom + centro + empujón), todo a resolución real
+  const z = CAM.z.x, k = P * z;
+  let tx = offX + P * (W / 2 - camX() * z), ty = offY + P * (H / 2 - camY() * z);
+  if (z === 1) { tx = Math.round(tx); ty = Math.round(ty); }
+  ctx.setTransform(k, 0, 0, k, tx, ty);
+  drawWorld(ctx);
+  // pantalla (sin cámara)
+  ctx.setTransform(P, 0, 0, P, offX, offY);
   if (G.eggT > 0 && eggCv) { ctx.globalAlpha = Math.min(1, G.eggT / 1.0) * 0.95; ctx.drawImage(eggCv, 0, 0); ctx.globalAlpha = 1; }
   if (G.burnT > 0) frameBorder(ctx, CFG.colors.red, (G.burnT / CFG.aji.burnDur) * 0.8);
-  if (G.glotonT > 0) frameBorder(ctx, CFG.colors.gold, 0.35 + 0.25 * Math.sin(G.rt * TAU * CFG.fx.glotonHz));
+  if (G.glotonT > 0) frameBorder(ctx, CFG.colors.gold, 0.35 + 0.25 * Math.sin(G.rt * TAU * CFG.cam.glotonHz));
   drawTrail(ctx);
   if (G.state === 'title') drawTitle(ctx);
   else if (G.state === 'play' || G.state === 'finale' || G.state === 'paused') drawHud(ctx);
@@ -1246,7 +1405,7 @@ function frame(ts) {
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 resize();
-window.__cz = { G, S, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, get W() { return W; }, get H() { return H; }, showResults, parts, drips };
+window.__cz = { get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
 requestAnimationFrame(frame);
 })();
 </script>
