@@ -37,17 +37,30 @@ const CFG = {
   roundTime: 60,
   internalWidth: 180,
   gravity: 0.62,                // aceleración = gravity × alto de pantalla por s² (más bajo = más flotante)
-  spawn: { startGap: 1.05, endGap: 0.5, maxStart: 2, maxEnd: 4, glotonGap: 0.24, titleGap: 1.5, apexMin: 0.45, apexMax: 0.82 },
+  // Ritmo de aparición según el tiempo que queda: arranca tranquilo y se pone intenso al final.
+  // curve > 1 = la subida se concentra en el final. rush = los últimos segundos son una lluvia.
+  spawn: { startGap: 1.5, endGap: 0.38, minStart: 1, minEnd: 2, maxStart: 1, maxEnd: 5, curve: 1.7,
+           rushTime: 10, rushGap: 0.6, rushMin: 2, rushMax: 3,
+           glotonGap: 0.24, titleGap: 1.5, apexMin: 0.45, apexMax: 0.82 },
   weights: { naranja: 10, manzana: 10, banana: 6, sandia: 5, coco: 5, frutilla: 6, kiwi: 6, uva: 4 },
   goldenChance: 0.025,
   hazards: { from: 8, aji: 0.07, huevo: 0.05 },
   swipe: { minSpeed: 130, trailLife: 0.13, trailWidth: 5 },
   streak: { timeout: 1.8, levels: [0, 5, 15, 30, 50] },
   multicut: { window: 0.2, bonus: [0, 0, 20, 50], bigBonusEach: 100, cap: 8 },
-  perfect: { radius: 0.32, bonus: 0.5 },
+  perfect: { radius: 0.25, bonus: 0.5 },   // corte perfecto: pasar por el centro (25 % del radio) → mitades simétricas
+  // Re-corte: las frutas grandes/medianas se parten en dos y los pedazos se pueden volver a cortar
+  split: {
+    minFrac: 0.28,        // si un pedazo queda con menos de esta parte, sale volando como resto (no se corta)
+    minR: 3.2,            // pedazos más chicos que esto ya no se cortan
+    recutStep: 10,        // cada re-corte de la misma fruta suma +10 más que el anterior
+    picaditoEach: 30,     // bonus de "¡PICADITO!" por cada corte de la fruta
+    perfectMult: 2,       // si todos los cortes fueron perfectos, el bonus se duplica
+    drift: [22, 36], hang: [40, 65],   // los pedazos se separan y "flotan" un poco para poder re-cortarlos
+  },
   gloton: { streak: 50, golden: 3, dur: 8, mult: 2 },
   aji: { timePenalty: 5, burnDur: 1.0 },
-  huevo: { dur: 3.2 },
+  huevo: { dur: 1.8, fade: 0.6, alpha: 0.6, blobs: 6, spring: { f: 4.5, z: 0.45 } },   // mancha del huevo: corta, translúcida
   pieces: { drift: [18, 38], pop: [15, 35], spin: [2, 6] },   // cómo se separan los pedazos
 
   // ---------------- CÁMARA CON RESORTES ----------------
@@ -70,6 +83,8 @@ const CFG = {
       triple:  { amp: 0.13, hold: 0.32, focus: 0.55, kick: 1.9 },
       banquet: { amp: 0.20, hold: 0.50, focus: 0.7, kick: 2.8 },
       golden:  { amp: 0.24, hold: 0.55, focus: 0.85, kick: 1.6 },
+      recut:   { amp: 0.04, hold: 0.06, focus: 0.25, punch: 0.3, kick: 0.8 },
+      picadito:{ amp: 0.14, hold: 0.35, focus: 0.6, kick: 2.0 },
       gloton:  { amp: 0.11, hold: 0.35, focus: 0.4, kick: 1.6 },
       aji:     { punch: -0.7, kick: 3.2 },
       huevo:   { punch: -0.3, kick: 1.8 },
@@ -83,6 +98,7 @@ const CFG = {
     triple:  { slow: 0.35, slowDur: 0.45 },
     banquet: { slow: 0.3, slowDur: 0.6, hitstop: 0.05 },
     golden:  { slow: 0.35, slowDur: 0.5, hitstop: 0.05 },
+    picadito:{ slow: 0.35, slowDur: 0.45, hitstop: 0.04 },
     finale:  { slow: 0.35, slowDur: 1.2 },
     audioRate: 0.65,
     flashLife: 0.16, flashWidth: 3.5, flashLen: 3.2,        // destello blanco del corte
@@ -96,6 +112,8 @@ const CFG = {
   paintView: { alpha: 0.5, blur: 5, dim: 0.22, lickAlpha: 0.55 },
   // brillo de las frutas para distinguirlas del fondo
   fruitGlow: { outer: 3.2, outerAlpha: 0.55, inner: 1.5, innerAlpha: 0.3, pulse: 0.12 },
+  // latido de los peligros (ají y huevo): "lub-dub" de corazón para reconocerlos de lejos
+  heartbeat: { period: 0.8, scale: 0.09, glow: 0.35 },
   colors: {
     bgA: '#2a2036', bgB: '#251c30', grout: '#17111f', tileHi: '#342a42',
     trail: '#dfe9f5', trailGlow: '#8fb4ff', trailGold: '#ffd400', text: '#ffffff', shadow: '#120c18',
@@ -104,12 +122,12 @@ const CFG = {
 };
 
 const DEFS = {
-  sandia:   { r: 17, ry: 14, pts: [5, 5, 5], hits: 3, skin: ['#0f3518', '#1f6b2e', '#2f9a3f', '#6ccc5e'], flesh: '#e8364a', juice: '#d42a3e', pattern: 'stripes', speed: 0.85, size: 1 },
+  sandia:   { r: 17, ry: 14, pts: 10, piecePts: 10, split: 2, skin: ['#0f3518', '#1f6b2e', '#2f9a3f', '#6ccc5e'], flesh: '#e8364a', juice: '#d42a3e', pattern: 'stripes', speed: 0.85, size: 1 },
   trozo:    { r: 7, ry: 7, pts: 5, skin: ['#0f3518', '#2f9a3f', '#2f9a3f', '#6ccc5e'], flesh: '#e8364a', juice: '#d42a3e', shape: 'slice', size: 0.4 },
-  naranja:  { r: 9, pts: 10, skin: ['#6a2a00', '#d3600b', '#f28a1a', '#ffc061'], flesh: '#ffb340', juice: '#ff9a1a', pattern: 'dimples', size: 0.55 },
-  manzana:  { r: 9, pts: 10, skin: ['#4a0812', '#b3122a', '#e0303a', '#ff8a8a'], flesh: '#fff2c8', juice: '#ffe08a', stem: true, leaf: true, size: 0.55 },
-  banana:   { r: 12, ry: 6, pts: 15, skin: ['#5a3c00', '#d8a800', '#f5d22e', '#fff27a'], flesh: '#fff4c8', juice: '#fff0a0', shape: 'banana', spin: 6, size: 0.5 },
-  coco:     { r: 10, pts: [5, 25], hits: 2, skin: ['#1e1006', '#5b3417', '#7f4c23', '#a8703c'], flesh: '#fbf8ef', juice: '#f4f1e6', pattern: 'fiber', crack: true, size: 0.6 },
+  naranja:  { r: 9, pts: 10, piecePts: 8, split: 1, skin: ['#6a2a00', '#d3600b', '#f28a1a', '#ffc061'], flesh: '#ffb340', juice: '#ff9a1a', pattern: 'dimples', size: 0.55 },
+  manzana:  { r: 9, pts: 10, piecePts: 8, split: 1, skin: ['#4a0812', '#b3122a', '#e0303a', '#ff8a8a'], flesh: '#fff2c8', juice: '#ffe08a', stem: true, leaf: true, size: 0.55 },
+  banana:   { r: 12, ry: 6, pts: 15, piecePts: 10, split: 1, skin: ['#5a3c00', '#d8a800', '#f5d22e', '#fff27a'], flesh: '#fff4c8', juice: '#fff0a0', shape: 'banana', spin: 6, size: 0.5 },
+  coco:     { r: 10, pts: [5, 25], piecePts: 15, split: 1, hits: 2, skin: ['#1e1006', '#5b3417', '#7f4c23', '#a8703c'], flesh: '#fbf8ef', juice: '#f4f1e6', pattern: 'fiber', crack: true, size: 0.6 },
   frutilla: { r: 6, ry: 7, pts: 30, skin: ['#4a000e', '#c81930', '#ff3048', '#ff8a9a'], flesh: '#ff6070', juice: '#e8203a', pattern: 'seeds', leaf: true, speed: 1.12, size: 0.35 },
   kiwi:     { r: 6, pts: 30, skin: ['#2e200a', '#6e5022', '#8d6a32', '#b08a4a'], flesh: '#7ccf2e', juice: '#6cbf1e', pattern: 'fuzz', speed: 1.12, size: 0.35 },
   uva:      { r: 4, pts: 10, skin: ['#220a36', '#5a1f86', '#8a3dc0', '#c08af0'], flesh: '#c8f0a0', juice: '#7a2aa8', size: 0.2 },
@@ -562,15 +580,22 @@ function spawnFruit(kind, o = {}) {
     def, kind, x, y: o.y != null ? o.y : H + R + 2, vx: o.vx != null ? o.vx : vx, vy: o.vy != null ? o.vy : vy, g,
     rot: rand(0, TAU), vrot: rand(-1, 1) * (def.spin || 1.6), hits: 0, img: sp.img, cv: sp.cv, cx: sp.cx, cy: sp.cy,
     R, lastHit: -1, seen: false, alive: true, hitT: 9,
+    gen: 0, maxGen: def.split != null ? def.split : -1, fam: null, immune: -1,
   };
+  if (f.maxGen >= 0) f.fam = { cuts: 0, alive: 1, escaped: false, perfect: true, def };
   fruits.push(f);
   return f;
 }
 
+// 0 al principio → 1 al final, con curva: tranquilo al arrancar, intenso cuando queda poco
+function intensity() { return Math.pow(clamp(1 - G.timeLeft / CFG.roundTime, 0, 1), CFG.spawn.curve); }
+
 function spawnWave() {
   const prog = clamp(1 - G.timeLeft / CFG.roundTime, 0, 1);
   const glot = G.glotonT > 0;
-  const n = glot ? randi(2, 4) : randi(1, Math.round(lerp(CFG.spawn.maxStart, CFG.spawn.maxEnd, prog)));
+  const Sp = CFG.spawn, k = intensity(), rush = G.timeLeft <= Sp.rushTime;
+  const lo = rush ? Sp.rushMin : Math.round(lerp(Sp.minStart, Sp.minEnd, k)), hi = rush ? Sp.rushMax : Math.round(lerp(Sp.maxStart, Sp.maxEnd, k));
+  const n = glot ? randi(2, 4) : randi(lo, Math.max(lo, hi));
   const elapsed = CFG.roundTime - G.timeLeft;
   for (let i = 0; i < n; i++) {
     if (!glot && elapsed > CFG.hazards.from) {
@@ -590,7 +615,7 @@ function spawnWave() {
 function resetRound() {
   fruits.length = debris.length = parts.length = drips.length = licks.length = flashes.length = bubbles.length = popups.length = rings.length = 0;
   pctx.clearRect(0, 0, W, H);
-  Object.assign(G, { score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, bestMulti: 0, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
+  Object.assign(G, { score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, bestMulti: 0, bestPicadito: 0, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
   S.hitstop = S.slowT = 0; CAM.holds.length = 0;
 }
 
@@ -638,6 +663,7 @@ function trySegment(sx0, sy0, sx1, sy1, dt) {
   for (let i = 0, n = fruits.length; i < n; i++) {
     const f = fruits[i];
     if (!f.alive || t - f.lastHit < 0.12) continue;
+    if (stroke && f.immune === stroke.id) continue;   // el trazo que lo partió no lo vuelve a cortar
     const hitR = f.R + (f.R < 7 ? 3 : 1.5);
     const d = segDist(x0, y0, x1, y1, f.x, f.y);
     if (d <= hitR) cutFruit(f, x0, y0, x1, y1, d / f.R, t);
@@ -651,15 +677,21 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
   if (def.hazard) { hazardHit(f, dx, dy); return; }
   const playing = G.state === 'play' || G.state === 'finale';
   f.hits++;
-  const final = f.hits >= (def.hits || 1);
+  const final = f.hits >= (f.gen === 0 ? (def.hits || 1) : 1);
   const perfect = rel < CFG.perfect.radius;
+  const fam = f.fam, recut = f.gen > 0;
+  if (fam && !(def.crack && f.gen === 0 && f.hits === 1)) { fam.cuts++; if (!perfect) fam.perfect = false; }
   if (playing) {
-    const gain = Math.round(ptsFor(def, f.hits) * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1) * (perfect ? 1 + CFG.perfect.bonus : 1));
+    const base = recut ? (def.piecePts || def.pts) + CFG.split.recutStep * (fam.cuts - 1) : ptsFor(def, f.hits);
+    const gain = Math.round(base * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1) * (perfect ? 1 + CFG.perfect.bonus : 1));
     addScore(gain);
-    popup(f.x, f.y - f.R - 4, '+' + gain, def.golden ? CFG.colors.gold : '#ffffff', def.golden ? 2 : 1);
+    popup(f.x, f.y - f.R - 4, '+' + gain, def.golden ? CFG.colors.gold : recut ? '#9af0ff' : '#ffffff', def.golden ? 2 : 1);
+    if (recut) popup(f.x, f.y - f.R - 12, 'RE-CORTE X' + (fam.cuts - 1), '#9af0ff', 1);
+    if (perfect && f.maxGen >= 0) popup(f.x, f.y + f.R + 4, 'PERFECTO', '#ffffff', 1);
     if (final) G.fruitsCut++;
     addStreak(f.x, f.y);
   }
+  if (recut) { camEvent('recut', f.x, f.y, dx, dy); Snd.recut(fam.cuts); }
   if (stroke) { stroke.cuts++; stroke.lastCut = t; stroke.lx = f.x; stroke.ly = f.y; stroke.juice = def.juice; stroke.juiceT = 0.35; }
   // destello + jugo + lamida + mancha
   flash(f.x, f.y, dx, dy, f.R, def.juice);
@@ -684,7 +716,8 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
     Snd.golden();
     if (playing && ++G.goldenCount >= CFG.gloton.golden && G.glotonT <= 0 && G.state === 'play') { G.goldenCount = 0; startGloton(f.x, f.y); }
   }
-  if (def.crack && f.hits === 1) { crackFruit(f, dx, dy); f.hitT = 0; juice(f.x, f.y, '#5b3417', 6, 40); Snd.crack(); return; }
+  if (def.crack && f.gen === 0 && f.hits === 1) { crackFruit(f, dx, dy); f.hitT = 0; juice(f.x, f.y, '#5b3417', 6, 40); Snd.crack(); return; }
+  if (f.maxGen >= 0) { splitFruit(f, x0, y0, dx, dy, perfect); return; }
   const res = biteFruit(f, x0, y0, dx, dy);
   const Pc = CFG.pieces, drift = rand(Pc.drift[0], Pc.drift[1]), pop = rand(Pc.pop[0], Pc.pop[1]);
   // los pedazos se separan suave hacia los costados, girando lento (como en el video)
@@ -692,16 +725,80 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
     vx: f.vx * 0.6 + res.nx * drift * 1.4 + dx * 14, vy: Math.min(f.vy * 0.4, 0) + res.ny * drift - pop, g: GACC });
   if (!final) { f.cv = res.body; f.img = res.bodyImg; f.vx -= res.nx * 12; f.vy = Math.min(f.vy, f.vy * 0.6 - 25); f.hitT = 0; return; }
   f.alive = false;
-  if (f.kind === 'sandia') {
-    for (let k = 0; k < 3; k++) {
-      const a = -Math.PI / 2 + (k - 1) * 0.9;
-      const p = spawnFruit('trozo', { x: f.x, y: f.y, vx: f.vx * 0.3 + Math.cos(a) * 45, vy: Math.min(-70, f.vy * 0.3) + Math.sin(a) * 45 });
-      p.g = GACC; p.seen = true;
-    }
-  } else {
+  {
     debris.push({ cv: res.body, cx: f.cx, cy: f.cy, x: f.x, y: f.y, rot: f.rot, vrot: f.vrot + (Math.random() < 0.5 ? -1 : 1) * rand(Pc.spin[0], Pc.spin[1]),
       vx: f.vx * 0.6 - res.nx * drift, vy: Math.min(f.vy * 0.4, 0) - res.ny * drift * 0.6 - pop * 0.6, g: GACC });
   }
+}
+
+// Partir en dos a lo largo del corte. Si fue perfecto, la línea pasa por el centro: mitades simétricas.
+function splitFruit(f, wx0, wy0, dx, dy, perfect) {
+  const src = f.img, w = src.width, h = src.height, sd = src.data;
+  const c = Math.cos(-f.rot), s = Math.sin(-f.rot);
+  const ldx = dx * c - dy * s, ldy = dx * s + dy * c;
+  let qx = f.cx, qy = f.cy;
+  if (!perfect) {
+    const [px, py] = toLocal(f, wx0, wy0), t = (f.cx - px) * ldx + (f.cy - py) * ldy;
+    qx = px + ldx * t; qy = py + ldy * t;
+  }
+  const fl = rgb(f.def.flesh || f.def.juice);
+  const half = [0, 1].map(() => ({ d: new Uint8ClampedArray(sd.length), n: 0, sx: 0, sy: 0, x0: w, y0: h, x1: -1, y1: -1 }));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (!sd[i + 3]) continue;
+    const px = x + 0.5 - qx, py = y + 0.5 - qy, side = ldx * py - ldy * px;
+    const H2 = half[side >= 0 ? 0 : 1], face = Math.abs(side) < 1.3;
+    H2.d[i] = face ? fl[0] : sd[i]; H2.d[i + 1] = face ? fl[1] : sd[i + 1]; H2.d[i + 2] = face ? fl[2] : sd[i + 2]; H2.d[i + 3] = 255;
+    H2.n++; H2.sx += x + 0.5; H2.sy += y + 0.5;
+    if (x < H2.x0) H2.x0 = x; if (y < H2.y0) H2.y0 = y; if (x > H2.x1) H2.x1 = x; if (y > H2.y1) H2.y1 = y;
+  }
+  const total = half[0].n + half[1].n || 1, Sp = CFG.split, Pc = CFG.pieces, fam = f.fam;
+  const cr = Math.cos(f.rot), sr = Math.sin(f.rot);
+  const nwx = -ldy * cr - ldx * sr, nwy = -ldy * sr + ldx * cr;   // normal del corte en el mundo
+  f.alive = false;
+  if (fam) fam.alive--;
+  const sid = stroke ? stroke.id : -1;
+  half.forEach((H2, k) => {
+    if (!H2.n) return;
+    // recortar el pedazo y anclarlo en su centro de masa (gira sobre sí mismo)
+    const bw = H2.x1 - H2.x0 + 1, bh = H2.y1 - H2.y0 + 1, img = new ImageData(bw, bh);
+    for (let y = 0; y < bh; y++) img.data.set(H2.d.subarray(((y + H2.y0) * w + H2.x0) * 4, ((y + H2.y0) * w + H2.x0 + bw) * 4), y * bw * 4);
+    const cv2 = mk(bw, bh); cv2.getContext('2d').putImageData(img, 0, 0);
+    const lcx = H2.sx / H2.n, lcy = H2.sy / H2.n, ox = lcx - f.cx, oy = lcy - f.cy;
+    const x = f.x + ox * cr - oy * sr, y = f.y + ox * sr + oy * cr;
+    const sign = k === 0 ? 1 : -1, drift = rand(Sp.drift[0], Sp.drift[1]);
+    const vx = f.vx * 0.7 + nwx * sign * drift + dx * 8, vy = Math.min(f.vy, 0) * 0.45 + nwy * sign * drift * 0.6 - rand(Sp.hang[0], Sp.hang[1]);
+    const R = Math.sqrt(H2.n / Math.PI) * 1.05;
+    const vrot = f.vrot * 0.5 + sign * rand(Pc.spin[0], Pc.spin[1]);
+    const ok = f.gen < f.maxGen && H2.n / total >= Sp.minFrac && R >= Sp.minR;
+    if (ok) {
+      fruits.push({ def: f.def, kind: f.kind, x, y, vx, vy, g: GACC, rot: f.rot, vrot, hits: 0, img, cv: cv2, cx: lcx - H2.x0, cy: lcy - H2.y0,
+        R, lastHit: now(), seen: true, alive: true, hitT: 0.2, gen: f.gen + 1, maxGen: f.maxGen, fam, immune: sid });
+      if (fam) fam.alive++;
+    } else {
+      debris.push({ cv: cv2, cx: lcx - H2.x0, cy: lcy - H2.y0, x, y, rot: f.rot, vrot: vrot * 1.3, vx, vy: vy + 20, g: GACC });
+    }
+  });
+  if (fam) checkFamily(fam, f.x, f.y);
+}
+
+// ¡PICADITO!: cortaste todos los pedazos de una fruta sin que se escape ninguno
+function checkFamily(fam, x, y) {
+  if (fam.alive > 0 || fam.done) return;
+  fam.done = true;
+  if (fam.escaped || fam.cuts < 3 || !(G.state === 'play' || G.state === 'finale')) return;
+  const Sp = CFG.split, perf = fam.perfect;
+  const bonus = Math.round(Sp.picaditoEach * fam.cuts * (perf ? Sp.perfectMult : 1) * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1));
+  addScore(bonus);
+  spawnBubble(x, y - 8, '¡PICADITO!', true);
+  popup(x, y + 6, '+' + bonus, CFG.colors.gold, 1);
+  if (perf) popup(x, y + 14, 'TODO PERFECTO X' + Sp.perfectMult, '#ffffff', 1);
+  camEvent('picadito', x, y);
+  const fx = CFG.fx.picadito; slowMo(fx.slow, fx.slowDur); hitstop(fx.hitstop);
+  sparkle(x, y, perf ? '#ffffff' : CFG.colors.gold, 24, 100);
+  ring(x, y, 16, perf ? '#ffffff' : CFG.colors.gold, 0.3);
+  G.bestPicadito = Math.max(G.bestPicadito || 0, fam.cuts);
+  Snd.picadito(perf);
 }
 
 function toLocal(f, wx, wy) {
@@ -776,23 +873,48 @@ function hazardHit(f, dx, dy) {
     juice(f.x, f.y, '#f2e85a', 8, 60, dx, dy);
     splat(f.x, f.y, '#5a8a1a', 9, dx, dy);
     G.eggT = CFG.huevo.dur;
-    eggCv = makeEggOverlay();
+    eggCv = makeEggOverlay((f.x - camX()) * CAM.z.x + W / 2, (f.y - camY()) * CAM.z.x + H / 2);
     camEvent('huevo', f.x, f.y, dx, dy);
     Snd.bleh();
   }
 }
 
-function makeEggOverlay() {
-  const c = mk(W, H), g = c.getContext('2d');
-  for (let i = 0; i < 4; i++) {
-    const x = rand(W * 0.2, W * 0.8), y = rand(H * 0.25, H * 0.75), r = rand(14, 24);
-    g.fillStyle = '#6d9a24'; disc(g, x, y, r);
-    for (let k = 0; k < 7; k++) { const a = rand(0, TAU); disc(g, x + Math.cos(a) * r * 1.1, y + Math.sin(a) * r * 1.1, r * rand(0.15, 0.35)); }
-    g.fillStyle = '#8cc23a'; disc(g, x - r * 0.2, y - r * 0.2, r * 0.6);
-    g.fillStyle = '#e8d84a'; disc(g, x + r * 0.15, y + r * 0.1, r * 0.25);
-    g.fillStyle = '#ffffff'; g.fillRect(Math.round(x - r * 0.45), Math.round(y - r * 0.45), 2, 1);
+// Huevo podrido: un "splash" translúcido y suave que sale desde donde lo cortaste, chorrea y se va rápido
+function makeEggOverlay(sx, sy) {
+  const E = CFG.huevo, k = 2, c = mk(Math.ceil(W / k), Math.ceil(H / k)), g = c.getContext('2d');
+  const blob = (x, y, r, col, a0, a1) => {
+    const gr = g.createRadialGradient(x / k, y / k, 0, x / k, y / k, r / k);
+    gr.addColorStop(0, `rgba(${col},${a0})`); gr.addColorStop(0.55, `rgba(${col},${a1})`); gr.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = gr; g.fillRect((x - r) / k, (y - r) / k, (r * 2) / k, (r * 2) / k);
+  };
+  const drops = [];
+  for (let i = 0; i < E.blobs; i++) {
+    const a = rand(0, TAU), d = i ? rand(10, 34) : 0, x = sx + Math.cos(a) * d, y = sy + Math.sin(a) * d * 0.8, r = rand(12, 22) * (i ? 1 : 1.3);
+    blob(x, y, r, '120,175,40', 0.75, 0.45);
+    if (Math.random() < 0.6) drops.push({ x: x + rand(-r * 0.4, r * 0.4), y0: y + r * 0.4, len: 0, v: rand(18, 34), w: Math.random() < 0.5 ? 2 : 1.5 });
   }
-  return c;
+  blob(sx + rand(-6, 6), sy + rand(-6, 6), 9, '245,215,70', 0.85, 0.5);          // yema
+  for (let i = 0; i < 3; i++) blob(sx + rand(-25, 25), sy + rand(-25, 25), 4, '255,255,230', 0.55, 0.2); // brillitos
+  return { cv: c, x: sx, y: sy, drops };
+}
+
+function drawEgg(g) {
+  if (G.eggT <= 0 || !eggCv) return;
+  const E = CFG.huevo, el = E.dur - G.eggT;
+  const s = 0.35 + 0.65 * springStep(el, E.spring.f, E.spring.z);       // entra con rebote desde el impacto
+  const a = E.alpha * Math.min(1, G.eggT / E.fade);
+  const w = W * s, h = H * s, x = eggCv.x - eggCv.x * s, y = eggCv.y - eggCv.y * s;
+  g.globalAlpha = a; g.imageSmoothingEnabled = true;
+  g.drawImage(eggCv.cv, x, y, w, h);
+  g.imageSmoothingEnabled = false;
+  // chorreados que bajan por el vidrio
+  for (const d of eggCv.drops) {
+    d.len = Math.min(38, el * d.v * (1 + el * 0.5));
+    const dx = eggCv.x + (d.x - eggCv.x) * s, dy = eggCv.y + (d.y0 - eggCv.y) * s;
+    g.fillStyle = '#86b52e'; g.globalAlpha = a * 0.7; g.fillRect(dx - d.w / 2, dy, d.w, d.len);
+    g.fillStyle = '#a8d84a'; g.globalAlpha = a * 0.9; g.fillRect(dx - d.w / 2 - 1, dy + d.len - 1.5, d.w + 2, 3);
+  }
+  g.globalAlpha = 1;
 }
 
 function evaluateMulti() {
@@ -969,6 +1091,12 @@ const Snd = {
     this.tone(170 - size * 90 + rand(-12, 12), 0.13, 'sine', 0.38, 50);
     this.tone(rand(550, 750) * (1.5 - size * 0.6), 0.05, 'triangle', 0.1, 280, 0.015);
   },
+  recut(n) { this.tone(880 * Math.pow(1.12, Math.min(n, 8)), 0.06, 'triangle', 0.14, 0, 0.02); },
+  picadito(perf) {
+    [659, 784, 988, 1319].forEach((f, k) => this.tone(f, 0.1, 'square', 0.12, 0, k * 0.06));
+    if (perf) [1568, 2093].forEach((f, k) => this.tone(f, 0.18, 'triangle', 0.14, 0, 0.26 + k * 0.08));
+    this.hiss(0.35, 0.1, 3000, 9000, 'bandpass', 0.8, 0.05);
+  },
   perfect() { this.tone(1568, 0.12, 'triangle', 0.18); this.tone(2349, 0.2, 'sine', 0.12, 0, 0.04); },
   multi(n) { // ráfaga más larga que crece con el combo
     for (let k = 0; k < Math.min(n + 2, 8); k++) this.tone(523 * Math.pow(1.19, k), 0.09, 'square', 0.1, 0, k * 0.05);
@@ -1000,6 +1128,8 @@ function physics(dt) {
     if (f.def.golden && Math.random() < 0.4) sparkle(f.x + rand(-f.R, f.R), f.y + rand(-f.R, f.R), CFG.colors.gold, 1, 15);
     if (f.y > H + f.R + 6 && f.vy > 0) {
       fruits.splice(i, 1);
+      if (f.fam) { f.fam.alive--; f.fam.escaped = true; f.fam.done = true; }
+      if (f.gen > 0) continue;   // un pedazo que se escapa no corta la racha
       if (f.seen && !f.def.hazard && G.state === 'play' && G.streak > 0) breakStreak();
     }
   }
@@ -1066,12 +1196,13 @@ function update(rdt) {
     case 'play': {
       G.timeLeft -= wdt;
       const sec = Math.ceil(G.timeLeft);
-      if (sec !== G.lastSec) { G.lastSec = sec; G.secT = 0; if (sec <= 5 && sec > 0) Snd.tick(sec <= 3); }
+      if (sec !== G.lastSec) { G.lastSec = sec; G.secT = 0; if (sec <= 5 && sec > 0) Snd.tick(sec <= 3); if (sec === CFG.spawn.rushTime) { showBanner('¡A FONDO!', 'ULTIMOS ' + sec + ' SEGUNDOS', CFG.colors.red, 1.2); Snd.gloton(); } }
       if (G.glotonT > 0) G.glotonT -= wdt;
       G.spawnT -= wdt;
       if (G.spawnT <= 0) {
         const prog = clamp(1 - G.timeLeft / CFG.roundTime, 0, 1);
-        G.spawnT = G.glotonT > 0 ? CFG.spawn.glotonGap : lerp(CFG.spawn.startGap, CFG.spawn.endGap, prog) * rand(0.8, 1.2);
+        const Sp = CFG.spawn;
+        G.spawnT = G.glotonT > 0 ? Sp.glotonGap : G.timeLeft <= Sp.rushTime ? Sp.rushGap * rand(0.8, 1.2) : lerp(Sp.startGap, Sp.endGap, intensity()) * rand(0.85, 1.15);
         spawnWave();
       }
       let anyFruit = false;
@@ -1178,12 +1309,17 @@ function drawWorld(g) {
     if (f.def.golden) { g.globalAlpha = 0.5 + 0.3 * Math.sin(G.rt * 10); ringPix(g, f.x, f.y, f.R + 3, CFG.colors.gold); g.globalAlpha = 1; }
     // pequeño "aplastón" con rebote cuando recibe un golpe y sigue entera (sandía, coco)
     const sq = f.hitT < 0.5 ? 0.18 * (1 - springStep(f.hitT, 5, 0.3)) : 0;
-    const FG = CFG.fruitGlow, gl = glowSprite(f.kind), pulse = 1 + FG.pulse * Math.sin(G.rt * 5 + f.x);
+    const FG = CFG.fruitGlow, gl = glowSprite(f.kind);
+    let beat = 0;
+    if (f.def.hazard) { const HB = CFG.heartbeat, ph = ((G.rt + f.x * 0.01) % HB.period) / HB.period;
+      beat = Math.exp(-Math.pow(ph / 0.07, 2)) + 0.6 * Math.exp(-Math.pow((ph - 0.22) / 0.07, 2)); }
+    const pulse = 1 + FG.pulse * Math.sin(G.rt * 5 + f.x) + beat * CFG.heartbeat.glow;
+    const hb = 1 + beat * CFG.heartbeat.scale;
     // brillo exterior (detrás) para separarla del fondo
     g.imageSmoothingEnabled = true;
-    let gs = f.R * FG.outer * pulse; g.globalAlpha = FG.outerAlpha; g.drawImage(gl, f.x - gs / 2, f.y - gs / 2, gs, gs);
+    let gs = f.R * FG.outer * pulse; g.globalAlpha = Math.min(1, FG.outerAlpha * (1 + beat * 0.6)); g.drawImage(gl, f.x - gs / 2, f.y - gs / 2, gs, gs);
     g.imageSmoothingEnabled = false; g.globalAlpha = 1;
-    drawSprite(g, f.cv, f.cx, f.cy, f.x, f.y, f.rot, 1 + sq, 1 - sq);
+    drawSprite(g, f.cv, f.cx, f.cy, f.x, f.y, f.rot, (1 + sq) * hb, (1 - sq) * hb);
     // brillo desde adentro
     g.globalCompositeOperation = 'lighter'; g.imageSmoothingEnabled = true;
     gs = f.R * FG.inner * pulse; g.globalAlpha = FG.innerAlpha; g.drawImage(gl, f.x - gs / 2, f.y - gs / 2, gs, gs);
@@ -1380,7 +1516,7 @@ function drawTitle(g) {
     x += textW(ch, sc) + sc;
   }
   drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, y + sc * 5 + 10, 1, '#ffffff', 'center');
-  ['DESLIZA EL DEDO PARA CORTAR', 'VARIAS DE UN TRAZO = COMBO', 'SIN PARAR = RACHA Y MULTIPLICADOR', 'OJO CON EL AJI Y EL HUEVO']
+  ['DESLIZA EL DEDO PARA CORTAR', 'POR EL CENTRO = CORTE PERFECTO', 'RE-CORTA LOS PEDAZOS = PICADITO', 'VARIAS DE UN TRAZO = COMBO', 'OJO CON EL AJI Y EL HUEVO']
     .forEach((s, i) => drawText(g, s, W / 2, H * 0.58 + i * 10, 1, C.dim, 'center'));
   g.globalAlpha = 0.55 + 0.45 * Math.sin(G.rt * TAU * 0.8);
   drawText(g, 'TOCA PARA JUGAR', W / 2, H * 0.78, 2, '#ffffff', 'center');
@@ -1421,7 +1557,8 @@ function drawResults(g) {
   y += 10;
   drawText(g, 'RACHA MAX ' + G.maxStreak + '   FRUTAS ' + G.fruitsCut, W / 2, y, 1, '#ffffff', 'center');
   y += 9;
-  if (G.bestMulti >= 2) drawText(g, 'MEJOR COMBO X' + G.bestMulti, W / 2, y, 1, '#ff9ad8', 'center');
+  if (G.bestMulti >= 2) { drawText(g, 'MEJOR COMBO X' + G.bestMulti, W / 2, y, 1, '#ff9ad8', 'center'); y += 9; }
+  if (G.bestPicadito >= 3) drawText(g, 'MEJOR PICADITO ' + G.bestPicadito + ' CORTES', W / 2, y, 1, '#9af0ff', 'center');
   const by = Math.min(H - safe.b - 24, y + 14), bw = Math.floor((W - 16) / 3) - 3;
   if (G.resultsT > 0.6) {
     button(g, 6, by, bw, 18, 'OTRA', startGame, C.gold, 2);
@@ -1442,7 +1579,7 @@ function render() {
   drawWorld(ctx);
   // pantalla (sin cámara)
   ctx.setTransform(P, 0, 0, P, offX, offY);
-  if (G.eggT > 0 && eggCv) { ctx.globalAlpha = Math.min(1, G.eggT / 1.0) * 0.95; ctx.drawImage(eggCv, 0, 0); ctx.globalAlpha = 1; }
+  drawEgg(ctx);
   if (G.burnT > 0) frameBorder(ctx, CFG.colors.red, (G.burnT / CFG.aji.burnDur) * 0.8);
   if (G.glotonT > 0) frameBorder(ctx, CFG.colors.gold, 0.35 + 0.25 * Math.sin(G.rt * TAU * CFG.cam.glotonHz));
   drawTrail(ctx);
