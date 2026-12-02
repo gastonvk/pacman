@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '1.6';
+const VERSION = '1.7';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -59,6 +59,7 @@ const CFG = {
   split: {
     minFrac: 0.28,        // si un pedazo queda con menos de esta parte, sale volando como resto (no se corta)
     minR: 3.2,            // pedazos más chicos que esto ya no se cortan
+    recutDelay: 0.1,      // segundos que un pedazo recién cortado no se puede volver a cortar
     recutStep: 10,        // cada re-corte de la misma fruta suma +10 más que el anterior
     picaditoEach: 30,     // bonus de "¡PICADITO!" por cada corte de la fruta
     perfectMult: 2,       // si todos los cortes fueron perfectos, el bonus se duplica
@@ -757,7 +758,7 @@ function trySegment(sx0, sy0, sx1, sy1, dt) {
   for (let i = 0, n = fruits.length; i < n; i++) {
     const f = fruits[i];
     if (!f.alive || t - f.lastHit < 0.12) continue;
-    if (stroke && f.immune === stroke.id) continue;   // el trazo que lo partió no lo vuelve a cortar
+    if (f.gen > 0 && t - f.born < CFG.split.recutDelay) continue;   // pedazo recién nacido: espera cortita y ya se puede re-cortar sin levantar el dedo
     const hitR = f.R + (f.R < 7 ? 3 : 1.5);
     const d = segDist(x0, y0, x1, y1, f.x, f.y);
     if (d <= hitR) cutFruit(f, x0, y0, x1, y1, d / f.R, t);
@@ -872,7 +873,7 @@ function splitFruit(f, wx0, wy0, dx, dy, perfect) {
     const ok = f.gen < f.maxGen && H2.n / total >= Sp.minFrac && R >= Sp.minR && !(isRelax() && fruits.length >= CFG.relax.maxPieces);
     if (ok) {
       fruits.push({ def: f.def, kind: f.kind, x, y, vx, vy, g: GACC, rot: f.rot, vrot, hits: 0, img, cv: cv2, cx: lcx - H2.x0, cy: lcy - H2.y0,
-        R, lastHit: now(), seen: true, alive: true, hitT: 0.2, gen: f.gen + 1, maxGen: f.maxGen, fam, immune: sid });
+        R, lastHit: -1, born: now(), seen: true, alive: true, hitT: 0.2, gen: f.gen + 1, maxGen: f.maxGen, fam, immune: sid });
       if (fam) fam.alive++;
     } else {
       debris.push({ cv: cv2, cx: lcx - H2.x0, cy: lcy - H2.y0, x, y, rot: f.rot, vrot: vrot * 1.3, vx, vy: vy + 20, g: GACC });
