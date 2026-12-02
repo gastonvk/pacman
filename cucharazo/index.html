@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '1.9';
+const VERSION = '1.10';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -69,9 +69,9 @@ const CFG = {
   aji: { timePenalty: 5, burnDur: 1.0 },
   huevo: { dur: 1.8, fade: 0.6, alpha: 0.6, blobs: 6, spring: { f: 4.5, z: 0.45 } },   // mancha del huevo: corta, translúcida
   pieces: { drift: [18, 38], pop: [15, 35], spin: [2, 6] },
-  // MODO RELAX: sin reloj, sin bombas, poca gravedad; cualquier fruta se parte hasta 7 veces (128 pedacitos)
+  // MODO RELAX: sin reloj, sin bombas, poca gravedad; cualquier fruta se parte hasta 5 veces (32 pedacitos)
   relax: {
-    gravity: 0.3, maxGen: 7, sizeScale: 1.5,
+    gravity: 0.3, maxGen: 5, sizeScale: 1.5,   // maxGen = cuántas veces se puede re-cortar (5 → hasta 32 pedacitos; probá 4 → 16)
     minFrac: 0.08, minR: 0.8, drift: [12, 22], hang: [18, 32],
     gap: [1.5, 2.3], perWave: [1, 2], maxPieces: 320, glowMaxGen: 3,
     bgAlpha: 0.6, bgDim: 0.45,
@@ -812,7 +812,7 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
     addStreak(f.x, f.y);
   }
   if (recut && !relax) { camEvent('recut', f.x, f.y, dx, dy); Snd.recut(fam.cuts); }
-  if (stroke) { stroke.cuts++; stroke.lastCut = t; stroke.lx = f.x; stroke.ly = f.y; stroke.juice = def.juice; stroke.juiceT = 0.35; }
+  if (stroke) { const key = f.fam || f; if (!stroke.fams.has(key)) { stroke.fams.add(key); stroke.cuts++; } stroke.lastCut = t; stroke.lx = f.x; stroke.ly = f.y; stroke.juice = def.juice; stroke.juiceT = 0.35; }
   // destello + jugo + lamida + mancha
   // los efectos escalan con el tamaño del pedazo: un pedacito chico salpica poquito
   const sizeK = f.gen ? clamp(f.R / Math.max(def.r, def.ry || def.r), 0.15, 1) : 1;
@@ -1060,7 +1060,7 @@ function drawEgg(g) {
 
 function evaluateMulti() {
   const n = stroke.cuts;
-  stroke.cuts = 0;
+  stroke.cuts = 0; stroke.fams.clear();
   if (n < 2 || !(G.state === 'play' || G.state === 'finale')) return;
   const m = multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1);
   const bonus = (n >= 4 ? CFG.multicut.bigBonusEach * Math.min(n, CFG.multicut.cap) : CFG.multicut.bonus[n]) * m;
@@ -1136,7 +1136,7 @@ cv.addEventListener('pointerdown', e => {
   if (b) { pressed = b; return; }
   if (stroke) return;
   const t = now();
-  stroke = { id: ++strokeId, pid: e.pointerId, cuts: 0, lastCut: 0, lx: x, ly: y, juice: null, juiceT: 0, t0: t, px: x, py: y, pt: t, moved: 0, speed: 0 };
+  stroke = { id: ++strokeId, pid: e.pointerId, fams: new Set(), cuts: 0, lastCut: 0, lx: x, ly: y, juice: null, juiceT: 0, t0: t, px: x, py: y, pt: t, moved: 0, speed: 0 };
   trail.push({ x, y, t, col: CFG.colors.trail, brk: true });
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
 });
@@ -1349,7 +1349,7 @@ function update(rdt) {
   if (stroke) {
     if (stroke.juiceT > 0) stroke.juiceT -= rdt;
     if (stroke.cuts >= 2 && now() - stroke.lastCut > CFG.multicut.window) evaluateMulti();
-    else if (stroke.cuts === 1 && now() - stroke.lastCut > CFG.multicut.window) stroke.cuts = 0;
+    else if (stroke.cuts === 1 && now() - stroke.lastCut > CFG.multicut.window) { stroke.cuts = 0; stroke.fams.clear(); }
   }
   const tNow = now();
   while (trail.length && tNow - trail[0].t > CFG.swipe.trailLife) trail.shift();
