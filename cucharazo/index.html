@@ -33,6 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
+const VERSION = '1.6';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -66,7 +67,15 @@ const CFG = {
   gloton: { streak: 50, golden: 3, dur: 8, mult: 2 },
   aji: { timePenalty: 5, burnDur: 1.0 },
   huevo: { dur: 1.8, fade: 0.6, alpha: 0.6, blobs: 6, spring: { f: 4.5, z: 0.45 } },   // mancha del huevo: corta, translúcida
-  pieces: { drift: [18, 38], pop: [15, 35], spin: [2, 6] },   // cómo se separan los pedazos
+  pieces: { drift: [18, 38], pop: [15, 35], spin: [2, 6] },
+  // MODO RELAX: sin reloj, sin bombas, poca gravedad; cualquier fruta se parte hasta 7 veces (128 pedacitos)
+  relax: {
+    gravity: 0.3, maxGen: 7, sizeScale: 1.5,
+    minFrac: 0.08, minR: 0.8, drift: [12, 22], hang: [18, 32],
+    gap: [1.5, 2.3], perWave: [1, 2], maxPieces: 320, glowMaxGen: 3,
+    bgAlpha: 0.6, bgDim: 0.45,
+    notes: [523, 587, 659, 784, 880, 1047, 1175, 1319],   // escala pentatónica: cada generación suena más aguda
+  },   // cómo se separan los pedazos
 
   // ---------------- CÁMARA CON RESORTES ----------------
   // Cada zoom es un resorte: entra rápido, se pasa un poco, rebota y se asienta.
@@ -89,6 +98,7 @@ const CFG = {
       banquet: { amp: 0.20, hold: 0.50, focus: 0.7, kick: 2.8 },
       golden:  { amp: 0.24, hold: 0.55, focus: 0.85, kick: 1.6 },
       recut:   { amp: 0.04, hold: 0.06, focus: 0.25, punch: 0.3, kick: 0.8 },
+      relaxCut:{ punch: 0.08, kick: 0.25 },
       picadito:{ amp: 0.14, hold: 0.35, focus: 0.6, kick: 2.0 },
       gloton:  { amp: 0.11, hold: 0.35, focus: 0.4, kick: 1.6 },
       aji:     { punch: -0.7, kick: 3.2 },
@@ -311,6 +321,14 @@ function makeFruitSprite(def) {
 }
 const SPR = {};
 for (const k in DEFS) SPR[k] = makeFruitSprite(DEFS[k]);
+// en relax las frutas son más grandes, así los pedacitos se pueden seguir cortando
+const DEFS_R = {}, SPR_R = {};
+for (const k in DEFS) {
+  const d = DEFS[k], sc = CFG.relax.sizeScale;
+  DEFS_R[k] = Object.assign({}, d, { r: d.r * sc, ry: d.ry ? d.ry * sc : undefined });
+  SPR_R[k] = makeFruitSprite(DEFS_R[k]);
+}
+const isRelax = () => G.mode === 'relax';
 
 const SPOON = (() => {
   const rows = ['..###..', '.#####.', '#######', '###ooo#', '##ooo##', '.#####.', '..###..',
@@ -357,7 +375,7 @@ let paint = mk(W, H), pctx = paint.getContext('2d');
 let bg = mk(W, H);
 
 const G = {
-  state: 'title', prev: null, score: 0, disp: 0, best: parseInt(lsGet(LS_BEST) || '0', 10) || 0,
+  state: 'title', mode: 'classic', prev: null, score: 0, disp: 0, best: parseInt(lsGet(LS_BEST) || '0', 10) || 0,
   timeLeft: CFG.roundTime, spawnT: 0.6, streak: 0, maxStreak: 0, lastCut: 0, fruitsCut: 0, bestMulti: 0,
   goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, finaleT: 0, rt: 0, lastSec: -1, secT: 9,
   scoreT: 9, scoreAmp: 0, multT: 9, newBest: false, art: null, artFile: null, resultsT: 0,
@@ -384,7 +402,7 @@ function resize() {
   cv.width = devW; cv.height = devH;
   cv.style.width = innerWidth + 'px'; cv.style.height = innerHeight + 'px';
   ctx.imageSmoothingEnabled = false;
-  GACC = H * CFG.gravity;
+  GACC = H * (G.mode === 'relax' ? CFG.relax.gravity : CFG.gravity);
   const old = paint;
   paint = mk(W, H); pctx = paint.getContext('2d');
   pctx.imageSmoothingEnabled = false;
@@ -591,7 +609,7 @@ function pickKind() {
 }
 
 function spawnFruit(kind, o = {}) {
-  const def = DEFS[kind], sp = SPR[kind], spd = def.speed || 1;
+  const relax = isRelax(), def = (relax ? DEFS_R : DEFS)[kind], sp = (relax ? SPR_R : SPR)[kind], spd = def.speed || 1;
   const R = Math.max(def.r, def.ry || def.r);
   const x = o.x != null ? o.x : rand(W * 0.15, W * 0.85);
   const g = GACC * spd * spd;
@@ -602,7 +620,7 @@ function spawnFruit(kind, o = {}) {
     def, kind, x, y: o.y != null ? o.y : H + R + 2, vx: o.vx != null ? o.vx : vx, vy: o.vy != null ? o.vy : vy, g,
     rot: rand(0, TAU), vrot: rand(-1, 1) * (def.spin || 1.6), hits: 0, img: sp.img, cv: sp.cv, cx: sp.cx, cy: sp.cy,
     R, lastHit: -1, seen: false, alive: true, hitT: 9,
-    gen: 0, maxGen: def.split != null ? def.split : -1, fam: null, immune: -1,
+    gen: 0, maxGen: relax && !def.hazard ? CFG.relax.maxGen : def.split != null ? def.split : -1, fam: null, immune: -1,
   };
   if (f.maxGen >= 0) f.fam = { cuts: 0, alive: 1, escaped: false, perfect: true, def };
   fruits.push(f);
@@ -613,6 +631,11 @@ function spawnFruit(kind, o = {}) {
 function intensity() { return Math.pow(clamp(1 - G.timeLeft / CFG.roundTime, 0, 1), CFG.spawn.curve); }
 
 function spawnWave() {
+  if (isRelax()) {
+    const R = CFG.relax, n = randi(R.perWave[0], R.perWave[1]);
+    for (let i = 0; i < n; i++) { let k = pickKind(); if (k === 'uva') k = 'naranja'; spawnFruit(Math.random() < 0.03 ? 'mango' : k); }
+    return;
+  }
   const prog = clamp(1 - G.timeLeft / CFG.roundTime, 0, 1);
   const glot = G.glotonT > 0;
   const Sp = CFG.spawn, k = intensity(), rush = G.timeLeft <= Sp.rushTime;
@@ -636,14 +659,15 @@ function spawnWave() {
 function resetRound() {
   fruits.length = debris.length = parts.length = drips.length = licks.length = flashes.length = bubbles.length = popups.length = rings.length = 0;
   pctx.clearRect(0, 0, W, H);
-  Object.assign(G, { score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, bestMulti: 0, bestPicadito: 0, bestCash: 0, lockT: 0, lockMult: 1, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
+  Object.assign(G, { score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, trozos: 0, trozosT: 9, bestMulti: 0, bestPicadito: 0, bestCash: 0, lockT: 0, lockMult: 1, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
   S.hitstop = S.slowT = 0; CAM.holds.length = 0; MB = null;
 }
 
+function startMode(mode) { G.mode = mode; GACC = H * (mode === 'relax' ? CFG.relax.gravity : CFG.gravity); startGame(); }
 function startGame() {
   resetRound();
   G.state = 'play';
-  showBanner('¡A CORTAR!', '', CFG.colors.gold, 1.0);
+  showBanner(isRelax() ? 'RELAX' : '¡A CORTAR!', isRelax() ? 'SIN APURO, SIN BOMBAS' : '', isRelax() ? '#9af0ff' : CFG.colors.gold, 1.2);
   Snd.start();
 }
 
@@ -747,11 +771,13 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
   if (def.hazard) { hazardHit(f, dx, dy); return; }
   const playing = G.state === 'play' || G.state === 'finale';
   f.hits++;
-  const final = f.hits >= (f.gen === 0 ? (def.hits || 1) : 1);
+  const relax = isRelax();
+  const final = relax || f.hits >= (f.gen === 0 ? (def.hits || 1) : 1);
   const perfect = rel < CFG.perfect.radius;
   const fam = f.fam, recut = f.gen > 0;
   if (fam && !(def.crack && f.gen === 0 && f.hits === 1)) { fam.cuts++; if (!perfect) fam.perfect = false; }
-  if (playing) {
+  if (relax && playing) { G.trozos++; G.trozosT = 0; if (final && f.gen === 0) G.fruitsCut++; }
+  else if (playing) {
     const base = recut ? (def.piecePts || def.pts) + CFG.split.recutStep * (fam.cuts - 1) : ptsFor(def, f.hits);
     const gain = Math.round(base * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1) * (perfect ? 1 + CFG.perfect.bonus : 1));
     addScore(gain);
@@ -761,16 +787,18 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
     if (final) G.fruitsCut++;
     addStreak(f.x, f.y);
   }
-  if (recut) { camEvent('recut', f.x, f.y, dx, dy); Snd.recut(fam.cuts); }
+  if (recut && !relax) { camEvent('recut', f.x, f.y, dx, dy); Snd.recut(fam.cuts); }
   if (stroke) { stroke.cuts++; stroke.lastCut = t; stroke.lx = f.x; stroke.ly = f.y; stroke.juice = def.juice; stroke.juiceT = 0.35; }
   // destello + jugo + lamida + mancha
+  // los efectos escalan con el tamaño del pedazo: un pedacito chico salpica poquito
+  const sizeK = f.gen ? clamp(f.R / Math.max(def.r, def.ry || def.r), 0.15, 1) : 1;
   flash(f.x, f.y, dx, dy, f.R, def.juice);
-  splat(f.x, f.y, def.juice, f.R * 0.55 + 2, dx, dy);
-  addLick(f.x, f.y, dx, dy, f.R, def.juice);
-  juice(f.x, f.y, def.juice, Math.round(8 + def.size * 20), 55 + def.size * 55, dx, dy);
-  juice(f.x, f.y, def.flesh, 4, 45, dx, dy);
-  camEvent('cut', f.x, f.y, dx, dy);
-  Snd.cut(def.size);
+  splat(f.x, f.y, def.juice, f.R * 0.55 + 2 * sizeK, dx, dy);
+  if (f.R >= 4) addLick(f.x, f.y, dx, dy, f.R, def.juice);
+  juice(f.x, f.y, def.juice, Math.max(2, Math.round((8 + def.size * 20) * sizeK)), 55 + def.size * 55, dx, dy);
+  if (sizeK > 0.4) juice(f.x, f.y, def.flesh, 4, 45, dx, dy);
+  if (relax) { camEvent('relaxCut', f.x, f.y, dx, dy); Snd.relaxCut(f.gen, def.size); }
+  else { camEvent('cut', f.x, f.y, dx, dy); Snd.cut(def.size); }
   if (perfect) {
     camEvent('perfect', f.x, f.y, dx, dy);
     ring(f.x, f.y, f.R + 4, '#ffffff', 0.18);
@@ -784,9 +812,9 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
     sparkle(f.x, f.y, CFG.colors.gold, 40, 110);
     ring(f.x, f.y, 20, CFG.colors.gold, 0.3);
     Snd.golden();
-    if (playing && ++G.goldenCount >= CFG.gloton.golden && G.glotonT <= 0 && G.state === 'play') { G.goldenCount = 0; startGloton(f.x, f.y); }
+    if (playing && !relax && ++G.goldenCount >= CFG.gloton.golden && G.glotonT <= 0 && G.state === 'play') { G.goldenCount = 0; startGloton(f.x, f.y); }
   }
-  if (def.crack && f.gen === 0 && f.hits === 1) { crackFruit(f, dx, dy); f.hitT = 0; juice(f.x, f.y, '#5b3417', 6, 40); Snd.crack(); return; }
+  if (!relax && def.crack && f.gen === 0 && f.hits === 1) { crackFruit(f, dx, dy); f.hitT = 0; juice(f.x, f.y, '#5b3417', 6, 40); Snd.crack(); return; }
   if (f.maxGen >= 0) { splitFruit(f, x0, y0, dx, dy, perfect); return; }
   const res = biteFruit(f, x0, y0, dx, dy);
   const Pc = CFG.pieces, drift = rand(Pc.drift[0], Pc.drift[1]), pop = rand(Pc.pop[0], Pc.pop[1]);
@@ -822,7 +850,8 @@ function splitFruit(f, wx0, wy0, dx, dy, perfect) {
     H2.n++; H2.sx += x + 0.5; H2.sy += y + 0.5;
     if (x < H2.x0) H2.x0 = x; if (y < H2.y0) H2.y0 = y; if (x > H2.x1) H2.x1 = x; if (y > H2.y1) H2.y1 = y;
   }
-  const total = half[0].n + half[1].n || 1, Sp = CFG.split, Pc = CFG.pieces, fam = f.fam;
+  const total = half[0].n + half[1].n || 1, Pc = CFG.pieces, fam = f.fam;
+  const Sp = isRelax() ? Object.assign({}, CFG.split, CFG.relax) : CFG.split;
   const cr = Math.cos(f.rot), sr = Math.sin(f.rot);
   const nwx = -ldy * cr - ldx * sr, nwy = -ldy * sr + ldx * cr;   // normal del corte en el mundo
   f.alive = false;
@@ -840,7 +869,7 @@ function splitFruit(f, wx0, wy0, dx, dy, perfect) {
     const vx = f.vx * 0.7 + nwx * sign * drift + dx * 8, vy = Math.min(f.vy, 0) * 0.45 + nwy * sign * drift * 0.6 - rand(Sp.hang[0], Sp.hang[1]);
     const R = Math.sqrt(H2.n / Math.PI) * 1.05;
     const vrot = f.vrot * 0.5 + sign * rand(Pc.spin[0], Pc.spin[1]);
-    const ok = f.gen < f.maxGen && H2.n / total >= Sp.minFrac && R >= Sp.minR;
+    const ok = f.gen < f.maxGen && H2.n / total >= Sp.minFrac && R >= Sp.minR && !(isRelax() && fruits.length >= CFG.relax.maxPieces);
     if (ok) {
       fruits.push({ def: f.def, kind: f.kind, x, y, vx, vy, g: GACC, rot: f.rot, vrot, hits: 0, img, cv: cv2, cx: lcx - H2.x0, cy: lcy - H2.y0,
         R, lastHit: now(), seen: true, alive: true, hitT: 0.2, gen: f.gen + 1, maxGen: f.maxGen, fam, immune: sid });
@@ -849,7 +878,7 @@ function splitFruit(f, wx0, wy0, dx, dy, perfect) {
       debris.push({ cv: cv2, cx: lcx - H2.x0, cy: lcy - H2.y0, x, y, rot: f.rot, vrot: vrot * 1.3, vx, vy: vy + 20, g: GACC });
     }
   });
-  if (fam) checkFamily(fam, f.x, f.y);
+  if (fam && !isRelax()) checkFamily(fam, f.x, f.y);
 }
 
 // ¡PICADITO!: cortaste todos los pedazos de una fruta sin que se escape ninguno
@@ -1035,7 +1064,7 @@ function endRound() {
 
 function showResults() {
   G.state = 'results'; G.resultsT = 0;
-  if (G.score > G.best) { G.best = G.score; G.newBest = true; lsSet(LS_BEST, String(G.best)); }
+  if (!isRelax() && G.score > G.best) { G.best = G.score; G.newBest = true; lsSet(LS_BEST, String(G.best)); }
   const M = CFG.cam.margin, art = mk(W, H), g = art.getContext('2d');
   g.drawImage(bg, -M, -M); g.drawImage(paint, 0, 0);
   G.art = art; G.artFile = null;
@@ -1044,7 +1073,7 @@ function showResults() {
   const small = mk(W, H + 14), sg = small.getContext('2d');
   sg.fillStyle = '#120c18'; sg.fillRect(0, 0, W, H + 14);
   sg.drawImage(art, 0, 0);
-  sg.drawImage(textCanvas('CUCHARAZO - ' + G.score + ' PTS', 1, '#ffd400', '#000'), 4, H + 4);
+  sg.drawImage(textCanvas('CUCHARAZO - ' + (isRelax() ? G.trozos + ' TROZOS' : G.score + ' PTS'), 1, '#ffd400', '#000'), 4, H + 4);
   o.drawImage(small, 0, 0, out.width, out.height);
   if (out.toBlob) out.toBlob(b => { if (b) G.artFile = new File([b], 'cucharazo-obra.png', { type: 'image/png' }); }, 'image/png');
 }
@@ -1121,9 +1150,9 @@ document.addEventListener('keydown', e => {
   if (e.key === 'p' || e.key === 'Escape') { G.state === 'paused' ? resume() : pause(); }
   else if (e.key === 'r' || e.key === 'R') toggleFx();
   else if (e.key === 'm' || e.key === 'M') toggleMute();
-  else if (e.key === ' ' || e.key === 'Enter') onTap();
+  else if (e.key === ' ' || e.key === 'Enter') { if (G.state === 'title') startMode('classic'); else onTap(); }
 });
-function onTap() { if (G.state === 'title') startGame(); else if (G.state === 'paused') resume(); }
+function onTap() { if (G.state === 'paused') resume(); }
 
 // =====================================================================
 //  Sonido (Web Audio). En cámara lenta baja tono y velocidad.
@@ -1178,6 +1207,11 @@ const Snd = {
     this.hiss(0.18 + size * 0.08, 0.34, 2600 - size * 1400, 300, 'lowpass', 1.5, 0.01);
     this.tone(170 - size * 90 + rand(-12, 12), 0.13, 'sine', 0.38, 50);
     this.tone(rand(550, 750) * (1.5 - size * 0.6), 0.05, 'triangle', 0.1, 280, 0.015);
+  },
+  relaxCut(gen, size) {   // corte suave + una nota que sube con cada generación
+    const n = CFG.relax.notes, f = n[Math.min(gen, n.length - 1)];
+    this.hiss(0.08, 0.16, 2200 - size * 900, 400, 'lowpass', 1.2);
+    this.tone(f, 0.22, 'triangle', 0.13); this.tone(f * 2, 0.12, 'sine', 0.05, 0, 0.01);
   },
   clack() { // bola de billar
     this.tone(2400, 0.03, 'square', 0.25, 1800); this.hiss(0.04, 0.35, 5000, 3000, 'bandpass', 3);
@@ -1295,6 +1329,12 @@ function update(rdt) {
       if (G.spawnT <= 0) { G.spawnT = CFG.spawn.titleGap; const k = pickKind(); spawnFruit(k === 'uva' ? 'naranja' : k); }
       break;
     case 'play': {
+      if (isRelax()) {
+        G.spawnT -= wdt;
+        if (G.spawnT <= 0) { G.spawnT = rand(CFG.relax.gap[0], CFG.relax.gap[1]); spawnWave(); }
+        G.trozosT += rdt;
+        break;
+      }
       G.timeLeft -= wdt;
       const sec = Math.ceil(G.timeLeft);
       if (sec !== G.lastSec) { G.lastSec = sec; G.secT = 0; if (sec <= 5 && sec > 0) Snd.tick(sec <= 3); if (sec === CFG.spawn.rushTime) { showBanner('¡A FONDO!', 'ULTIMOS ' + sec + ' SEGUNDOS', CFG.colors.red, 1.2); Snd.gloton(); } }
@@ -1361,6 +1401,17 @@ function drawFlashes(g) {
 let blurA = null, blurB = null, backdrop = null, backdropT = -1;
 const BS = 2;   // resolución del fondo: 2 por pixel de arte
 function rebuildBackdrop() {
+  if (isRelax()) {
+    const M = CFG.cam.margin, R = CFG.relax, bwid = (W + M * 2) * BS, bhei = (H + M * 2) * BS;
+    if (!backdrop || backdrop.width !== bwid || backdrop.height !== bhei) backdrop = mk(bwid, bhei);
+    const d = backdrop.getContext('2d');
+    d.imageSmoothingEnabled = false; d.globalAlpha = 1;
+    d.drawImage(bg, 0, 0, bwid, bhei);
+    d.globalAlpha = R.bgAlpha; d.drawImage(paint, M * BS, M * BS, W * BS, H * BS);   // manchas nítidas
+    d.globalAlpha = R.bgDim; d.fillStyle = '#050308'; d.fillRect(0, 0, bwid, bhei);  // todo más oscuro
+    d.globalAlpha = 1;
+    return;
+  }
   const PV = CFG.paintView, k = PV.blur, M = CFG.cam.margin;
   const aw = Math.max(1, Math.round(W / (k * 0.5))), ah = Math.max(1, Math.round(H / (k * 0.5)));
   const bw = Math.max(1, Math.round(W / k)), bh = Math.max(1, Math.round(H / k));
@@ -1411,6 +1462,7 @@ function drawWorld(g) {
     // pequeño "aplastón" con rebote cuando recibe un golpe y sigue entera (sandía, coco)
     const sq = f.hitT < 0.5 ? 0.18 * (1 - springStep(f.hitT, 5, 0.3)) : 0;
     const FG = CFG.fruitGlow, gl = glowSprite(f.kind);
+    if (isRelax() && f.gen > CFG.relax.glowMaxGen) { drawSprite(g, f.cv, f.cx, f.cy, f.x, f.y, f.rot); continue; }
     let beat = 0;
     if (f.def.hazard) { const HB = CFG.heartbeat, ph = ((G.rt + f.x * 0.01) % HB.period) / HB.period;
       beat = Math.exp(-Math.pow(ph / 0.07, 2)) + 0.6 * Math.exp(-Math.pow((ph - 0.22) / 0.07, 2)); }
@@ -1576,6 +1628,13 @@ function iconBtns(g, withPause) {
 }
 
 function drawHud(g) {
+  if (isRelax()) {
+    const t = safe.t + 4, l = safe.l + 4, b = 1 + 0.3 * (1 - springStep(G.trozosT, 4.5, 0.3)), txt = String(G.trozos);
+    drawText(g, txt, l + textW(txt, 2) / 2, t, 2, '#9af0ff', 'center', CFG.colors.shadow, b);
+    drawText(g, 'TROZOS', l, t + 13, 1, CFG.colors.dim);
+    iconBtns(g, true);
+    return;
+  }
   const C = CFG.colors, t = safe.t + 4, l = safe.l + 4, ts = CFG.fx.textSpring;
   // puntaje que "rueda" y salta con rebote en cada suma
   const sBump = 1 + G.scoreAmp * (1 - springStep(G.scoreT, 4.5, 0.3));
@@ -1641,10 +1700,12 @@ function drawTitle(g) {
   drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, y + sc * 5 + 10, 1, '#ffffff', 'center');
   ['DESLIZA EL DEDO PARA CORTAR', 'POR EL CENTRO = CORTE PERFECTO', 'RE-CORTA LOS PEDAZOS = PICADITO', 'REVENTA LA BURBUJA X = MULTI +1', 'OJO CON LA BOLA 8: RESTA']
     .forEach((s, i) => drawText(g, s, W / 2, H * 0.58 + i * 10, 1, C.dim, 'center'));
-  g.globalAlpha = 0.55 + 0.45 * Math.sin(G.rt * TAU * 0.8);
-  drawText(g, 'TOCA PARA JUGAR', W / 2, H * 0.78, 2, '#ffffff', 'center');
-  g.globalAlpha = 1;
-  drawText(g, 'MEJOR: ' + G.best, W / 2, H * 0.78 + 16, 1, C.gold, 'center');
+  const bw = Math.floor((W - 20) / 2), by = H * 0.76;
+  button(g, 8, by, bw, 20, 'CLASICO', () => startMode('classic'), C.gold, 2);
+  button(g, 12 + bw, by, bw, 20, 'RELAX', () => startMode('relax'), '#9af0ff', 2);
+  drawText(g, '60 SEG - MEJOR ' + G.best, 8 + bw / 2, by + 24, 1, C.gold, 'center');
+  drawText(g, 'SIN RELOJ NI BOMBAS', 12 + bw * 1.5, by + 24, 1, '#9af0ff', 'center');
+  drawText(g, 'V' + VERSION, W - safe.r - 4, H - safe.b - 8, 1, '#5a4a70', 'right');
   button(g, safe.l + 3, safe.t + 3, 30, 13, 'MENU', goMenu, '#c8b8e8');
   iconBtns(g, false);
 }
@@ -1654,7 +1715,8 @@ function drawPause(g) {
   drawText(g, 'PAUSA', W / 2, H * 0.3, 4, '#ffffff', 'center');
   const bw = 80, x = W / 2 - bw / 2;
   button(g, x, H * 0.45, bw, 18, 'SEGUIR', resume, CFG.colors.gold, 2);
-  button(g, x, H * 0.45 + 26, bw, 14, 'REINICIAR', startGame, '#c8b8e8');
+  if (isRelax()) button(g, x, H * 0.45 + 26, bw, 14, 'TERMINAR', () => { G.state = 'play'; fruits.length = 0; showResults(); }, '#9af0ff');
+  else button(g, x, H * 0.45 + 26, bw, 14, 'REINICIAR', startGame, '#c8b8e8');
   button(g, x, H * 0.45 + 46, bw, 14, 'MENU', goMenu, '#c8b8e8');
 }
 
@@ -1673,6 +1735,12 @@ function drawResults(g) {
     if (G.art) g.drawImage(G.art, tx, ty, tw, th);
   }
   y += H * 0.5 + 10;
+  if (isRelax()) {
+    drawText(g, G.trozos + ' TROZOS', W / 2, y, 2, '#9af0ff', 'center', C.shadow, springStep(G.resultsT - 0.3, sp.f, sp.z));
+    y += 14;
+    drawText(g, G.fruitsCut + ' FRUTAS', W / 2, y, 1, '#ffffff', 'center');
+    y += 10;
+  } else {
   drawText(g, String(G.score), W / 2, y, 3, '#ffffff', 'center', C.shadow, springStep(G.resultsT - 0.3, sp.f, sp.z));
   y += 18;
   if (G.newBest) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 6); drawText(g, '¡NUEVO RECORD!', W / 2, y, 1, '#5dffb0', 'center', C.shadow, springStep(G.resultsT - 0.5, sp.f, sp.z)); g.globalAlpha = 1; }
@@ -1683,9 +1751,10 @@ function drawResults(g) {
   if (G.bestMulti >= 2) { drawText(g, 'MEJOR COMBO X' + G.bestMulti, W / 2, y, 1, '#ff9ad8', 'center'); y += 9; }
   if (G.bestPicadito >= 3) { drawText(g, 'MEJOR PICADITO ' + G.bestPicadito + ' CORTES', W / 2, y, 1, '#9af0ff', 'center'); y += 9; }
   if (G.bestCash >= 3) drawText(g, 'MEJOR BURBUJA X' + G.bestCash, W / 2, y, 1, '#ffd400', 'center');
+  }
   const by = Math.min(H - safe.b - 24, y + 14), bw = Math.floor((W - 16) / 3) - 3;
   if (G.resultsT > 0.6) {
-    button(g, 6, by, bw, 18, 'OTRA', startGame, C.gold, 2);
+    button(g, 6, by, bw, 18, 'OTRA', () => startMode(G.mode), C.gold, 2);
     button(g, 6 + bw + 4, by, bw, 18, 'GUARDAR', saveArt, '#8af0ff');
     button(g, 6 + (bw + 4) * 2, by, bw, 18, 'MENU', goMenu, '#c8b8e8');
   }
