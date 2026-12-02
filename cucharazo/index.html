@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '2.2';
+const VERSION = '2.3';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -170,6 +170,13 @@ const DEFS = {
   huevo:    { r: 6, ry: 7, hazard: 'huevo', skin: ['#4a4a2e', '#b8b890', '#dedec0', '#f6f6e6'], juice: '#7ab02a', pattern: 'spots', size: 0.4 },
 };
 
+// Frutas chicas (del tamaño de una naranja o menos) un 15 % más grandes: más fáciles de cortar
+const SMALL_FRUIT = { maxR: 9, scale: 1.15 };
+for (const k in DEFS) {
+  const d = DEFS[k];
+  if (d.hazard || Math.max(d.r, d.ry || d.r) > SMALL_FRUIT.maxR) continue;
+  d.r *= SMALL_FRUIT.scale; if (d.ry) d.ry *= SMALL_FRUIT.scale;
+}
 const NAMES = ['', '', '¡DOBLE!', '¡TRIPLE!', '¡BANQUETE!'];
 const MODE_NAMES = { classic: 'CLASICO', relax: 'RELAX', vidas: '3 VIDAS', daily: 'DIARIO', mutante: 'MUTANTE' };
 const LS_BEST = 'cucharazo.best', LS_MUTE = 'cucharazo.muted', LS_FX = 'cucharazo.reduceFx';
