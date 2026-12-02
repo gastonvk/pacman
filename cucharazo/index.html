@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '1.11';
+const VERSION = '2.0';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -69,6 +69,12 @@ const CFG = {
   aji: { timePenalty: 5, burnDur: 1.0 },
   huevo: { dur: 1.8, fade: 0.6, alpha: 0.6, blobs: 6, spring: { f: 4.5, z: 0.45 } },   // mancha del huevo: corta, translúcida
   pieces: { drift: [18, 38], pop: [15, 35], spin: [2, 6] },
+  // MODO 3 VIDAS: sin reloj; se cae una fruta entera = perdés una vida. La dificultad sube con el tiempo jugado.
+  vidas: { lives: 3, rampTime: 90 },
+  // Oleadas diseñadas (fila, arco, lluvia, cruce, sandía gigante) mezcladas con las al azar
+  patterns: { chance: 0.2, from: 8 },
+  // Primeras partidas: las mecánicas se suman de a una (partida 1: solo frutas, 2: + burbuja, 3: + bola 8)
+  onboarding: { mbFrom: 1, bolaFrom: 2 },
   // MODO RELAX: sin reloj, sin bombas, poca gravedad; cualquier fruta se parte hasta 5 veces (32 pedacitos)
   relax: {
     gravity: 0.3, maxGen: 5, sizeScale: 1.5,   // maxGen = cuántas veces se puede re-cortar (5 → hasta 32 pedacitos; probá 4 → 16)
@@ -161,6 +167,7 @@ const DEFS = {
 };
 
 const NAMES = ['', '', '¡DOBLE!', '¡TRIPLE!', '¡BANQUETE!'];
+const MODE_NAMES = { classic: 'CLASICO', relax: 'RELAX', vidas: '3 VIDAS', daily: 'DIARIO' };
 const LS_BEST = 'cucharazo.best', LS_MUTE = 'cucharazo.muted', LS_FX = 'cucharazo.reduceFx';
 
 // =====================================================================
@@ -202,6 +209,102 @@ function springStep(t, f, z) {
 }
 
 // =====================================================================
+//  PERFIL DEL JUGADOR: progreso, estadísticas y desbloqueos (se guarda en el teléfono)
+// =====================================================================
+const LS_PROF = 'cucharazo.profile';
+// Cosméticos: se desbloquean al llegar al nivel indicado (no cambian la dificultad)
+const SPOONS = {
+  acero:    { name: 'ACERO',    lvl: 1,  pal: ['#ffffff', '#c8d2de', '#9aa6b4'] },
+  madera:   { name: 'MADERA',   lvl: 2,  pal: ['#e8b888', '#a8703c', '#6a4020'] },
+  oro:      { name: 'ORO',      lvl: 4,  pal: ['#fff6a0', '#ffd400', '#c08a00'] },
+  cucharon: { name: 'CUCHARON', lvl: 8,  pal: ['#e8eef5', '#8a96a8', '#5a6478'], big: true },
+  helado:   { name: 'HELADO',   lvl: 11, pal: ['#ffffff', '#ffc8e0', '#ff7ab8'], scoop: true },
+  arcoiris: { name: 'ARCOIRIS', lvl: 13, pal: 'rainbow' },
+};
+const TRAILS = {
+  clasica:  { name: 'CLASICA',  lvl: 1,  col: '#dfe9f5', glow: '#8fb4ff' },
+  fuego:    { name: 'FUEGO',    lvl: 3,  col: '#ffc070', glow: '#ff3a10' },
+  menta:    { name: 'MENTA',    lvl: 5,  col: '#d0ffec', glow: '#20e0a0' },
+  neon:     { name: 'NEON',     lvl: 7,  col: '#ffd0ff', glow: '#ff2ad8' },
+  arcoiris: { name: 'ARCOIRIS', lvl: 10, rainbow: true },
+  dorada:   { name: 'DORADA',   lvl: 14, col: '#fff4b0', glow: '#ffb000' },
+};
+const BGS = {
+  cocina: { name: 'COCINA', lvl: 1,  kind: 'tiles', a: '#2a2036', b: '#251c30', grout: '#17111f', hi: '#342a42' },
+  madera: { name: 'MADERA', lvl: 6,  kind: 'wood',  a: '#3a2618', b: '#32200f', grout: '#1c1007', hi: '#4c3422' },
+  menta:  { name: 'MENTA',  lvl: 9,  kind: 'tiles', a: '#1d3a35', b: '#19322e', grout: '#0d1d1a', hi: '#2a4c46' },
+  noche:  { name: 'NOCHE',  lvl: 12, kind: 'tiles', a: '#171b36', b: '#13172e', grout: '#0a0c1a', hi: '#232a50' },
+  mantel: { name: 'MANTEL', lvl: 15, kind: 'cloth', a: '#3c161b', b: '#2a2a32', grout: '#1a0a0c', hi: '#52242b' },
+};
+// Misiones: 3 activas. goals/xp por dificultad (sube con el nivel). value = se cumple con un valor máximo en una partida
+const MISSIONS = [
+  { type: 'fruit',    goals: [30, 60, 120],    xp: [60, 90, 130],  text: n => 'CORTA ' + n + ' FRUTAS' },
+  { type: 'perfect',  goals: [5, 10, 20],      xp: [60, 90, 130],  text: n => n + ' CORTES PERFECTOS' },
+  { type: 'combo',    goals: [2, 3, 4],        xp: [60, 100, 150], value: true, text: n => n === 2 ? 'HACE UN COMBO DOBLE' : n === 3 ? 'HACE UN COMBO TRIPLE' : 'HACE UN BANQUETE' },
+  { type: 'picadito', goals: [1, 3, 6],        xp: [70, 110, 160], modes: ['classic', 'daily', 'vidas'], text: n => 'HACE ' + n + (n > 1 ? ' PICADITOS' : ' PICADITO') },
+  { type: 'streak',   goals: [10, 20, 35],     xp: [60, 100, 150], value: true, modes: ['classic', 'daily', 'vidas'], text: n => 'LLEGA A RACHA ' + n },
+  { type: 'cash',     goals: [2, 3, 4],        xp: [70, 110, 160], value: true, modes: ['classic', 'daily', 'vidas'], text: n => 'REVENTA LA BURBUJA EN X' + n },
+  { type: 'score',    goals: [600, 1200, 2500], xp: [60, 100, 150], value: true, modes: ['classic', 'daily'], text: n => 'SACA ' + n + ' PUNTOS' },
+  { type: 'golden',   goals: [1, 2, 4],        xp: [70, 110, 160], modes: ['classic', 'daily', 'vidas'], text: n => 'CORTA ' + n + (n > 1 ? ' MANGOS DORADOS' : ' MANGO DORADO') },
+  { type: 'clean',    goals: [1, 1, 1],        xp: [60, 80, 100],  modes: ['classic', 'daily'], text: () => 'PARTIDA SIN TOCAR LA BOLA 8' },
+  { type: 'trozos',   goals: [80, 200, 400],   xp: [50, 80, 120],  modes: ['relax'], text: n => n + ' TROZOS EN RELAX' },
+  { type: 'vidas',    goals: [25, 50, 90],     xp: [70, 110, 160], value: true, modes: ['vidas'], text: n => 'CORTA ' + n + ' EN 3 VIDAS' },
+  { type: 'daily',    goals: [1, 1, 1],        xp: [80, 80, 80],   modes: ['daily'], text: () => 'JUGA EL DESAFIO DIARIO' },
+  { type: 'games',    goals: [3, 5, 8],        xp: [50, 80, 110],  text: n => 'JUGA ' + n + ' PARTIDAS' },
+];
+// Avisos que aparecen UNA sola vez, la primera vez que pasa algo
+const TIPS = {
+  swipe:    ['DESLIZA EL DEDO PARA CORTAR', 'PODES CORTAR VARIAS SIN SOLTAR'],
+  perfect:  ['¡CORTE PERFECTO!', 'PASASTE JUSTO POR EL CENTRO'],
+  split:    ['¡SE PARTIO EN DOS!', 'RE-CORTA LOS PEDAZOS'],
+  combo:    ['¡COMBO!', 'VARIAS FRUTAS EN UN SOLO TRAZO'],
+  picadito: ['¡PICADITO!', 'CORTASTE TODOS LOS PEDAZOS'],
+  mb:       ['¡BURBUJA DE MULTIPLICADOR!', 'REVENTALA: X+1 POR 6 SEGUNDOS'],
+  bola:     ['¡OJO CON LA BOLA 8!', 'SI LA CORTAS, PERDES'],
+  golden:   ['¡MANGO DORADO!', 'VALE 100 PUNTOS'],
+  gloton:   ['¡MODO GLOTON!', 'TODO VALE DOBLE UNOS SEGUNDOS'],
+  vidas:    ['MODO 3 VIDAS', 'SI SE CAE UNA FRUTA, PERDES UNA'],
+  daily:    ['DESAFIO DIARIO', 'LAS MISMAS FRUTAS PARA TODOS HOY'],
+  relax:    ['MODO RELAX', 'CORTA LOS PEDACITOS UNA Y OTRA VEZ'],
+};
+function defaultProfile() {
+  return { v: 1, xp: 0, level: 1, games: { classic: 0, relax: 0, vidas: 0, daily: 0 }, best: { vidas: 0 },
+    totals: { fruits: 0, trozos: 0, perfect: 0, picadito: 0, golden: 0, cash: 0, time: 0 }, bestCombo: 0, bestStreak: 0,
+    seen: {}, equip: { spoon: 'acero', trail: 'clasica', bg: 'cocina' }, missions: [], daily: { last: '', streak: 0, bestStreak: 0, scores: {} } };
+}
+function loadProfile() {
+  let p = null;
+  try { p = JSON.parse(lsGet(LS_PROF) || 'null'); } catch (e) { p = null; }
+  const d = defaultProfile();
+  if (!p || typeof p !== 'object') return d;
+  for (const k in d) {
+    if (p[k] === undefined || p[k] === null) p[k] = d[k];
+    else if (typeof d[k] === 'object' && !Array.isArray(d[k])) for (const kk in d[k]) if (p[k][kk] === undefined) p[k][kk] = d[k][kk];
+  }
+  if (!SPOONS[p.equip.spoon]) p.equip.spoon = 'acero';
+  if (!TRAILS[p.equip.trail]) p.equip.trail = 'clasica';
+  if (!BGS[p.equip.bg]) p.equip.bg = 'cocina';
+  return p;
+}
+const PROF = loadProfile();
+function saveProfile() { lsSet(LS_PROF, JSON.stringify(PROF)); }
+const xpNeed = lvl => 100 + 60 * (lvl - 1);
+function unlocksAt(l) {
+  const out = [];
+  for (const [cat, list] of [['CUCHARA', SPOONS], ['ESTELA', TRAILS], ['FONDO', BGS]]) for (const k in list) if (list[k].lvl === l) out.push(cat + ' ' + list[k].name);
+  return out;
+}
+// fecha local: el desafío diario cambia a medianoche
+function dateKey(d = new Date()) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function dateLabel() { const d = new Date(); return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0'); }
+// azar con semilla: en el desafío diario las frutas salen iguales para todos
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+let RNG = Math.random;
+const R = () => RNG();
+const rr = (a, b) => a + R() * (b - a);
+const rri = (a, b) => Math.floor(rr(a, b + 1));
+
+// =====================================================================
 //  Fuente pixel 3x5 dibujada a mano
 // =====================================================================
 const GL = {
@@ -221,7 +324,8 @@ const GL = {
   '!': ['#', '#', '#', '.', '#'], '¡': ['#', '.', '#', '#', '#'], '+': ['...', '.#.', '###', '.#.', '...'],
   '-': ['...', '...', '###', '...', '...'], ':': ['.', '#', '.', '#', '.'], '.': ['.', '.', '.', '.', '#'],
   '/': ['..#', '..#', '.#.', '#..', '#..'], '?': ['##.', '..#', '.#.', '...', '.#.'], '¿': ['.#.', '...', '.#.', '#..', '.##'],
-  '=': ['...', '###', '...', '###', '...'], ',': ['.', '.', '.', '#', '#'], "'": ['#', '#', '.', '.', '.'], ' ': ['..', '..', '..', '..', '..'],
+  '=': ['...', '###', '...', '###', '...'], '✓': ['...', '..#', '#.#', '.#.', '...'],
+  '<': ['..#', '.#.', '#..', '.#.', '..#'], '>': ['#..', '.#.', '..#', '.#.', '#..'], '(': ['.#', '#.', '#.', '#.', '.#'], ')': ['#.', '.#', '.#', '.#', '#.'], ',': ['.', '.', '.', '#', '#'], "'": ['#', '#', '.', '.', '.'], ' ': ['..', '..', '..', '..', '..'],
 };
 const norm = s => String(s).toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 function textW(s, sc) {
@@ -336,17 +440,32 @@ for (const k in DEFS) {
 }
 const isRelax = () => G.mode === 'relax';
 
-const SPOON = (() => {
-  const rows = ['..###..', '.#####.', '#######', '###ooo#', '##ooo##', '.#####.', '..###..',
+function makeSpoon(key) {
+  const st = SPOONS[key] || SPOONS.acero;
+  let rows = ['..###..', '.#####.', '#######', '###ooo#', '##ooo##', '.#####.', '..###..',
     '...#...', '...#...', '...#...', '...#...', '...#...', '..###..', '..###..'];
-  const c = mk(7, rows.length), g = c.getContext('2d');
+  if (st.big) rows = ['..#####..', '.#######.', '#########', '###ooooo#', '##ooooo##', '##ooooo##', '.#######.', '..#####..',
+    '....#....', '....#....', '....#....', '....#....', '....#....', '...###...', '...###...'];
+  if (st.scoop) rows = ['..sss..', '.sssss.', 'sssssss', '#ssss##', '##ooo##', '.#####.', '..###..',
+    '...#...', '...#...', '...#...', '...#...', '...#...', '..###..', '..###..'];
+  const w = rows[0].length, c = mk(w, rows.length), g = c.getContext('2d');
   rows.forEach((row, y) => [...row].forEach((ch, x) => {
     if (ch === '.') return;
-    g.fillStyle = ch === 'o' ? '#9aa6b4' : (x < 3 ? '#ffffff' : '#c8d2de');
+    if (st.pal === 'rainbow') g.fillStyle = `hsl(${(y * 26) % 360},100%,${ch === 'o' ? 45 : x < w / 2 ? 75 : 60}%)`;
+    else if (ch === 's') g.fillStyle = x < 3 ? '#ffe8f4' : st.pal[2];
+    else g.fillStyle = ch === 'o' ? st.pal[2] : (x < Math.floor(w / 2) ? st.pal[0] : st.pal[1]);
     g.fillRect(x, y, 1, 1);
   }));
   return c;
-})();
+}
+let SPOON = makeSpoon(PROF.equip.spoon);
+function applyTrail() {
+  const t = TRAILS[PROF.equip.trail] || TRAILS.clasica;
+  if (!t.rainbow) { CFG.colors.trail = t.col; CFG.colors.trailGlow = t.glow; }
+  else { CFG.colors.trail = '#ffffff'; CFG.colors.trailGlow = '#ffffff'; }
+}
+function trailCol() { const t = TRAILS[PROF.equip.trail]; return t && t.rainbow ? `hsl(${(performance.now() * 0.4) % 360},100%,72%)` : CFG.colors.trail; }
+applyTrail();
 
 const bubbleCache = new Map();
 function bubbleSprite(r, text, sc) {
@@ -420,12 +539,28 @@ function resize() {
 
 function buildBg() {
   const M = CFG.cam.margin;
-  bg = mk(W + M * 2, H + M * 2); const g = bg.getContext('2d'), C = CFG.colors, t = 16;
-  for (let y = -Math.ceil(M / t) * t; y < H + M; y += t) for (let x = -Math.ceil(M / t) * t; x < W + M; x += t) {
-    const X = x + M, Y = y + M;
-    g.fillStyle = (((x / t) + (y / t)) & 1) ? C.bgA : C.bgB; g.fillRect(X, Y, t, t);
-    g.fillStyle = C.tileHi; g.fillRect(X + 1, Y + 1, 3, 1); g.fillRect(X + 1, Y + 2, 1, 1);
-    g.fillStyle = C.grout; g.fillRect(X, Y, t, 1); g.fillRect(X, Y, 1, t);
+  bg = mk(W + M * 2, H + M * 2); const g = bg.getContext('2d'), B = BGS[PROF.equip.bg] || BGS.cocina, t = 16;
+  if (B.kind === 'wood') {   // tablas de madera con veta y clavos
+    for (let y = 0, row = 0; y < H + M * 2; y += 12, row++) {
+      g.fillStyle = row % 2 ? B.a : B.b; g.fillRect(0, y, W + M * 2, 12);
+      g.fillStyle = B.hi; for (let x = (row * 37) % 23; x < W + M * 2; x += 23) g.fillRect(x, y + 3 + (x % 5), 6 + (x % 7), 1);
+      g.fillStyle = B.grout; g.fillRect(0, y, W + M * 2, 1);
+      for (let x = (row * 53) % 64; x < W + M * 2; x += 64) { g.fillRect(x, y, 1, 12); g.fillRect(x + 3, y + 5, 1, 1); }
+    }
+  } else if (B.kind === 'cloth') {   // mantel a cuadros
+    const q = 8;
+    for (let y = 0; y < H + M * 2; y += q) for (let x = 0; x < W + M * 2; x += q) {
+      g.fillStyle = ((x / q + y / q) & 1) ? B.a : B.b; g.fillRect(x, y, q, q);
+      g.fillStyle = B.grout; if ((x + y) % 16 === 0) g.fillRect(x + 2, y + 2, 1, 1);
+    }
+    g.fillStyle = B.hi; for (let y = 0; y < H + M * 2; y += q * 2) g.fillRect(0, y + 3, W + M * 2, 1);
+  } else {
+    for (let y = -Math.ceil(M / t) * t; y < H + M; y += t) for (let x = -Math.ceil(M / t) * t; x < W + M; x += t) {
+      const X = x + M, Y = y + M;
+      g.fillStyle = (((x / t) + (y / t)) & 1) ? B.a : B.b; g.fillRect(X, Y, t, t);
+      g.fillStyle = B.hi; g.fillRect(X + 1, Y + 1, 3, 1); g.fillRect(X + 1, Y + 2, 1, 1);
+      g.fillStyle = B.grout; g.fillRect(X, Y, t, 1); g.fillRect(X, Y, 1, t);
+    }
   }
   g.fillStyle = '#000';
   for (let k = 0; k < 10; k++) {
@@ -629,7 +764,7 @@ function hudBubblePos() { return [safe.l + 14, safe.t + 34]; }
 function pickKind() {
   const w = CFG.weights; let tot = 0;
   for (const k in w) tot += w[k];
-  let r = Math.random() * tot;
+  let r = R() * tot;
   for (const k in w) { r -= w[k]; if (r <= 0) return k; }
   return 'naranja';
 }
@@ -637,11 +772,11 @@ function pickKind() {
 function spawnFruit(kind, o = {}) {
   const relax = isRelax(), def = (relax ? DEFS_R : DEFS)[kind], sp = (relax ? SPR_R : SPR)[kind], spd = def.speed || 1;
   const R = Math.max(def.r, def.ry || def.r);
-  const x = o.x != null ? o.x : rand(W * 0.15, W * 0.85);
+  const x = o.x != null ? o.x : rr(W * 0.15, W * 0.85);
   const g = GACC * spd * spd;
-  const hgt = (o.h || rand(CFG.spawn.apexMin, CFG.spawn.apexMax)) * H;
+  const hgt = (o.h || rr(CFG.spawn.apexMin, CFG.spawn.apexMax)) * H;
   const vy = -Math.sqrt(2 * g * hgt), flight = -2 * vy / g;
-  const vx = (rand(W * 0.25, W * 0.75) - x) / flight * rand(0.6, 1.1);
+  const vx = (rr(W * 0.25, W * 0.75) - x) / flight * rr(0.6, 1.1);
   const f = {
     def, kind, x, y: o.y != null ? o.y : H + R + 2, vx: o.vx != null ? o.vx : vx, vy: o.vy != null ? o.vy : vy, g,
     rot: rand(0, TAU), vrot: rand(-1, 1) * (def.spin || 1.6), hits: 0, img: sp.img, cv: sp.cv, cx: sp.cx, cy: sp.cy,
@@ -649,12 +784,32 @@ function spawnFruit(kind, o = {}) {
     gen: 0, maxGen: relax && !def.hazard ? CFG.relax.maxGen : def.split != null ? def.split : -1, fam: null, immune: -1,
   };
   if (f.maxGen >= 0) f.fam = { cuts: 0, alive: 1, escaped: false, perfect: true, def };
+  if (G.state === 'play') { if (kind === 'bola') tip('bola'); if (kind === 'mango') tip('golden'); }
   fruits.push(f);
   return f;
 }
 
 // 0 al principio → 1 al final, con curva: tranquilo al arrancar, intenso cuando queda poco
-function intensity() { return Math.pow(clamp(1 - G.timeLeft / CFG.roundTime, 0, 1), CFG.spawn.curve); }
+function intensity() {
+  const p = G.mode === 'vidas' ? G.elapsed / CFG.vidas.rampTime : 1 - G.timeLeft / CFG.roundTime;
+  return Math.pow(clamp(p, 0, 1), CFG.spawn.curve);
+}
+const isTimed = () => G.mode === 'classic' || G.mode === 'daily';
+const elapsedTime = () => isTimed() ? CFG.roundTime - G.timeLeft : G.elapsed;
+// mecánicas que se suman de a una en las primeras partidas (el diario siempre tiene todo)
+function onboardStage() { return PROF.games.classic + PROF.games.vidas + PROF.games.daily; }
+function feat(name) { if (G.mode === 'daily') return true; const st = onboardStage(), O = CFG.onboarding; return name === 'mb' ? st >= O.mbFrom : name === 'bola' ? st >= O.bolaFrom : true; }
+
+// Oleadas diseñadas: premian al que corta bien (combos, precisión)
+function spawnPattern() {
+  const types = ['fila', 'arco', 'lluvia', 'cruce', 'gigante'], p = types[Math.floor(R() * types.length)], Q = G.queue;
+  const med = () => ['naranja', 'manzana', 'kiwi', 'frutilla'][Math.floor(R() * 4)];
+  if (p === 'fila') { const k = med(), n = 4 + Math.floor(R() * 2), h = rr(0.55, 0.7); for (let i = 0; i < n; i++) Q.push({ t: 0, kind: k, o: { x: W * (0.16 + 0.68 * i / (n - 1)), h, vx: 0 } }); }
+  else if (p === 'arco') { const n = 5; for (let i = 0; i < n; i++) Q.push({ t: i * 0.14, kind: med(), o: { x: W * (0.12 + 0.76 * i / (n - 1)), h: 0.48 + 0.3 * Math.sin(Math.PI * i / (n - 1)), vx: 0 } }); }
+  else if (p === 'lluvia') { for (let i = 0; i < 8; i++) Q.push({ t: i * 0.09, kind: ['kiwi', 'frutilla', 'uva'][Math.floor(R() * 3)], o: { x: W * rr(0.1, 0.9), h: rr(0.6, 0.8) } }); }
+  else if (p === 'cruce') { Q.push({ t: 0, kind: 'banana', o: { x: W * 0.08, h: 0.66, vx: W * 0.45 } }); Q.push({ t: 0, kind: 'banana', o: { x: W * 0.92, h: 0.66, vx: -W * 0.45 } }); Q.push({ t: 0.3, kind: med(), o: { x: W * 0.5, h: 0.72, vx: 0 } }); }
+  else Q.push({ t: 0, kind: 'sandia', o: { x: W * 0.5, h: 0.82, vx: 0 } });
+}
 
 function spawnWave() {
   if (isRelax()) {
@@ -662,22 +817,22 @@ function spawnWave() {
     for (let i = 0; i < n; i++) { let k = pickKind(); if (k === 'uva') k = 'naranja'; spawnFruit(Math.random() < 0.03 ? 'mango' : k); }
     return;
   }
-  const prog = clamp(1 - G.timeLeft / CFG.roundTime, 0, 1);
   const glot = G.glotonT > 0;
-  const Sp = CFG.spawn, k = intensity(), rush = G.timeLeft <= Sp.rushTime;
+  const Sp = CFG.spawn, k = intensity(), rush = isTimed() && G.timeLeft <= Sp.rushTime;
+  const elapsed = elapsedTime();
+  if (!glot && !rush && elapsed > CFG.patterns.from && R() < CFG.patterns.chance) { spawnPattern(); return; }
   const lo = rush ? Sp.rushMin : Math.round(lerp(Sp.minStart, Sp.minEnd, k)), hi = rush ? Sp.rushMax : Math.round(lerp(Sp.maxStart, Sp.maxEnd, k));
-  const n = glot ? randi(2, 4) : randi(lo, Math.max(lo, hi));
-  const elapsed = CFG.roundTime - G.timeLeft;
+  const n = glot ? rri(2, 4) : rri(lo, Math.max(lo, hi));
   for (let i = 0; i < n; i++) {
-    if (!glot && elapsed > CFG.hazards.from) {
-      const r = Math.random();
+    if (!glot && elapsed > CFG.hazards.from && feat('bola')) {
+      const r = R();
       if (r < CFG.hazards.bola) { spawnFruit('bola'); continue; }
     }
-    if (Math.random() < CFG.goldenChance * (glot ? 2 : 1)) { spawnFruit('mango'); continue; }
+    if (R() < CFG.goldenChance * (glot ? 2 : 1)) { spawnFruit('mango'); continue; }
     const k = pickKind();
     if (k === 'uva') {
-      const x = rand(W * 0.25, W * 0.75), h = rand(0.55, 0.8);
-      for (let j = 0, m = randi(4, 6); j < m; j++) { const f = spawnFruit('uva', { x: x + rand(-6, 6), h: h + rand(-0.05, 0.05) }); f.vx = rand(-18, 18); }
+      const x = rr(W * 0.25, W * 0.75), h = rr(0.55, 0.8);
+      for (let j = 0, m = rri(4, 6); j < m; j++) { const f = spawnFruit('uva', { x: x + rr(-6, 6), h: h + rr(-0.05, 0.05) }); f.vx = rr(-18, 18); }
     } else spawnFruit(k);
   }
 }
@@ -685,16 +840,90 @@ function spawnWave() {
 function resetRound() {
   fruits.length = debris.length = parts.length = drips.length = licks.length = flashes.length = bubbles.length = popups.length = rings.length = 0;
   pctx.clearRect(0, 0, W, H);
-  Object.assign(G, { score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, trozos: 0, trozosT: 9, bestMulti: 0, bestPicadito: 0, bestCash: 0, lockT: 0, lockMult: 1, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
+  Object.assign(G, { src: { cortes: 0, combos: 0, picaditos: 0, bola: 0 }, perfects: 0, picaditos: 0, goldens: 0, cashes: 0, bolaHit: false,
+    lives: CFG.vidas.lives, lifeT: 9, elapsed: 0, queue: [], runMissions: [], pendingXp: 0, playTime: 0, res: null, resShown: false,
+    score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, trozos: 0, trozosT: 9, bestMulti: 0, bestPicadito: 0, bestCash: 0, lockT: 0, lockMult: 1, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
   S.hitstop = S.slowT = 0; CAM.holds.length = 0; MB = null;
 }
 
 function startMode(mode) { G.mode = mode; GACC = H * (mode === 'relax' ? CFG.relax.gravity : CFG.gravity); startGame(); }
 function startGame() {
+  refreshMissions();
   resetRound();
+  // en el diario, las frutas salen de un azar con la semilla del día: iguales para todos
+  RNG = G.mode === 'daily' ? mulberry32(parseInt(dateKey().replace(/-/g, ''), 10)) : Math.random;
   G.state = 'play';
-  showBanner(isRelax() ? 'RELAX' : '¡A CORTAR!', isRelax() ? 'SIN APURO, SIN BOMBAS' : '', isRelax() ? '#9af0ff' : CFG.colors.gold, 1.2);
+  const B = { relax: ['RELAX', 'SIN APURO, SIN BOMBAS', '#9af0ff'], vidas: ['3 VIDAS', 'QUE NO SE TE CAIGA NINGUNA', '#ff7a9a'],
+    daily: ['DESAFIO ' + dateLabel(), 'LAS MISMAS FRUTAS PARA TODOS', '#5dffb0'], classic: ['¡A CORTAR!', '', CFG.colors.gold] }[G.mode];
+  showBanner(B[0], B[1], B[2], 1.3);
   Snd.start();
+  tip('swipe');
+  if (G.mode === 'relax') tip('relax');
+  if (G.mode === 'vidas') tip('vidas');
+  if (G.mode === 'daily') { tip('daily'); missionEvent('daily'); }
+}
+function goTitle() {
+  resetRound(); RNG = Math.random; banner = null;
+  G.mode = 'classic'; GACC = H * CFG.gravity; G.state = 'title'; G.spawnT = 0.5;
+  refreshMissions();
+}
+function bestForMode() {
+  if (G.mode === 'vidas') return PROF.best.vidas;
+  if (G.mode === 'daily') return PROF.daily.scores[dateKey()] || 0;
+  return G.best;
+}
+
+// ---------------------------------------------------------------- 3 VIDAS
+function loseLife(x) {
+  if (G.lives <= 0 || G.state !== 'play') return;
+  G.lives--; G.lifeT = 0;
+  popup(clamp(x, 10, W - 10), H - 22, 'X', CFG.colors.red, 3);
+  G.burnT = CFG.aji.burnDur * 0.7;
+  camEvent('bola', clamp(x, 0, W), H - 10, 0, -1);
+  Snd.lifeLost();
+  if (G.lives <= 0) endRound('¡SIN VIDAS!');
+}
+
+// ---------------------------------------------------------------- misiones, experiencia y avisos
+function missionTpl(m) { return MISSIONS.find(t => t.type === m.type); }
+function newMission(exclude) {
+  const tier = Math.min(2, Math.floor((PROF.level - 1) / 4));
+  const pool = MISSIONS.filter(t => !exclude.includes(t.type));
+  const t = pool[Math.floor(Math.random() * pool.length)];
+  return { type: t.type, tier, goal: t.goals[tier], prog: 0, done: false };
+}
+function refreshMissions() {
+  PROF.missions = (PROF.missions || []).filter(m => m && !m.done && missionTpl(m));
+  while (PROF.missions.length < 3) PROF.missions.push(newMission(PROF.missions.map(m => m.type)));
+  saveProfile();
+}
+function missionEvent(type, val = 1) {
+  if (!(G.state === 'play' || G.state === 'finale' || G.state === 'results')) return;
+  for (const m of PROF.missions) {
+    if (m.done || m.type !== type) continue;
+    const t = missionTpl(m);
+    if (!t || (t.modes && !t.modes.includes(G.mode))) continue;
+    m.prog = t.value ? Math.max(m.prog, val) : m.prog + val;
+    if (m.prog >= m.goal) {
+      m.prog = m.goal; m.done = true; G.runMissions.push(m); G.pendingXp += t.xp[m.tier];
+      toast('¡MISION COMPLETADA!', t.text(m.goal) + '  +' + t.xp[m.tier] + ' XP', '#5dffb0');
+      Snd.mission();
+    }
+  }
+}
+function grantXp(amount) {
+  const res = { from: { level: PROF.level, xp: PROF.xp }, gain: amount, ups: [] };
+  PROF.xp += amount;
+  while (PROF.xp >= xpNeed(PROF.level)) { PROF.xp -= xpNeed(PROF.level); PROF.level++; res.ups.push({ level: PROF.level, items: unlocksAt(PROF.level) }); }
+  res.to = { level: PROF.level, xp: PROF.xp };
+  return res;
+}
+const toasts = []; let toastCur = null;
+function toast(a, b, col) { if (toasts.length < 6) toasts.push({ a, b, col: col || '#ffffff', t: 0, life: 2.6 }); }
+function tip(key) {
+  if (PROF.seen[key] || !TIPS[key]) return;
+  PROF.seen[key] = 1; saveProfile();
+  toast(TIPS[key][0], TIPS[key][1], '#9af0ff');
 }
 
 function breakStreak() {
@@ -737,7 +966,8 @@ function tryPopMB(x0, y0, x1, y1) {
 }
 function cashOut() {
   const m = MB.m + 1, x = MB.x, y = MB.y, r = mbRadius();
-  G.lockMult = m; G.lockT = CFG.multBubble.lockDur; G.bestCash = Math.max(G.bestCash || 0, m);
+  G.lockMult = m; G.lockT = CFG.multBubble.lockDur; G.bestCash = Math.max(G.bestCash || 0, m); G.cashes++;
+  missionEvent('cash', MB.m);
   G.streak = 0; G.glotonDone = false; G.multT = 0;
   MB = null;
   // explosión multicolor
@@ -753,20 +983,22 @@ function cashOut() {
   Snd.cashout(m);
 }
 
-function addScore(n) { G.score += n; G.scoreT = 0; G.scoreAmp = clamp(0.12 + Math.log10(n + 1) * 0.12, 0.15, 0.6); }
+function addScore(n, src = 'cortes') { if (G.src) G.src[src] = (G.src[src] || 0) + n; if (isTimed()) missionEvent('score', G.score + n); G.score += n; G.scoreT = 0; G.scoreAmp = clamp(0.12 + Math.log10(n + 1) * 0.12, 0.15, 0.6); }
 
 function addStreak(x, y) {
   const before = multiplier();
   G.lastCut = G.rt;
   if (G.lockT > 0) return;   // racha muerta mientras dura el multiplicador cobrado
   G.streak++; G.maxStreak = Math.max(G.maxStreak, G.streak);
+  missionEvent('streak', G.streak);
   const m = multiplier();
-  if (m > before) { ensureMB(m); G.multT = 0; Snd.blub(); }
+  if (m > before) { if (feat('mb')) { ensureMB(m); tip('mb'); } G.multT = 0; Snd.blub(); }
   if (!G.glotonDone && G.streak >= CFG.gloton.streak && G.state === 'play') { G.glotonDone = true; startGloton(x, y); }
 }
 
 function startGloton(x, y) {
   G.glotonT = CFG.gloton.dur;
+  tip('gloton');
   showBanner('MODO GLOTON', 'TODO VALE DOBLE', CFG.colors.gold, 1.6);
   camEvent('gloton', x, y);
   sparkle(x, y, CFG.colors.gold, 30, 90);
@@ -803,7 +1035,9 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
   const perfect = rel < CFG.perfect.radius;
   const fam = f.fam, recut = f.gen > 0;
   if (fam && !(def.crack && f.gen === 0 && f.hits === 1)) { fam.cuts++; if (!perfect) fam.perfect = false; }
-  if (relax && playing) { G.trozos++; G.trozosT = 0; if (final && f.gen === 0) G.fruitsCut++; }
+  if (playing && final && f.gen === 0) missionEvent('fruit');
+  if (playing && perfect) { G.perfects++; missionEvent('perfect'); tip('perfect'); }
+  if (relax && playing) { G.trozos++; G.trozosT = 0; missionEvent('trozos'); if (final && f.gen === 0) G.fruitsCut++; }
   else if (playing) {
     const base = recut ? (def.piecePts || def.pts) + CFG.split.recutStep * (fam.cuts - 1) : ptsFor(def, f.hits);
     const gain = Math.round(base * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1) * (perfect ? 1 + CFG.perfect.bonus : 1));
@@ -812,6 +1046,7 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
     if (recut) popup(f.x, f.y - f.R - 12, 'RE-CORTE X' + (fam.cuts - 1), '#9af0ff', 1);
     if (perfect && f.maxGen >= 0) popup(f.x, f.y + f.R + 4, 'PERFECTO', '#ffffff', 1);
     if (final) G.fruitsCut++;
+    if (final && G.mode === 'vidas') missionEvent('vidas', G.fruitsCut);
     addStreak(f.x, f.y);
   }
   if (recut && !relax) { camEvent('recut', f.x, f.y, dx, dy); Snd.recut(fam.cuts); }
@@ -839,6 +1074,7 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
     sparkle(f.x, f.y, CFG.colors.gold, 40, 110);
     ring(f.x, f.y, 20, CFG.colors.gold, 0.3);
     Snd.golden();
+    if (playing) { G.goldens++; missionEvent('golden'); }
     if (playing && !relax && ++G.goldenCount >= CFG.gloton.golden && G.glotonT <= 0 && G.state === 'play') { G.goldenCount = 0; startGloton(f.x, f.y); }
   }
   if (!relax && def.crack && f.gen === 0 && f.hits === 1) { crackFruit(f, dx, dy); f.hitT = 0; juice(f.x, f.y, '#5b3417', 6, 40); Snd.crack(); return; }
@@ -901,6 +1137,7 @@ function splitFruit(f, wx0, wy0, dx, dy, perfect) {
       fruits.push({ def: f.def, kind: f.kind, x, y, vx, vy, g: GACC, rot: f.rot, vrot, hits: 0, img, cv: cv2, cx: lcx - H2.x0, cy: lcy - H2.y0,
         R, lastHit: -1, born: now(), seen: true, alive: true, hitT: 0.2, gen: f.gen + 1, maxGen: f.maxGen, fam, immune: sid });
       if (fam) fam.alive++;
+      if (!isRelax() && G.state === 'play') tip('split');
     } else {
       debris.push({ cv: cv2, cx: lcx - H2.x0, cy: lcy - H2.y0, x, y, rot: f.rot, vrot: vrot * 1.3, vx, vy: vy + 20, g: GACC });
     }
@@ -915,7 +1152,8 @@ function checkFamily(fam, x, y) {
   if (fam.escaped || fam.cuts < 3 || !(G.state === 'play' || G.state === 'finale')) return;
   const Sp = CFG.split, perf = fam.perfect;
   const bonus = Math.round(Sp.picaditoEach * fam.cuts * (perf ? Sp.perfectMult : 1) * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1));
-  addScore(bonus);
+  addScore(bonus, 'picaditos');
+  G.picaditos++; missionEvent('picadito'); tip('picadito');
   spawnBubble(x, y - 8, '¡PICADITO!', true);
   popup(x, y + 6, '+' + bonus, CFG.colors.gold, 1);
   if (perf) popup(x, y + 14, 'TODO PERFECTO X' + Sp.perfectMult, '#ffffff', 1);
@@ -991,8 +1229,10 @@ function hazardHit(f, dx, dy) {
     camEvent('bola', f.x, f.y, dx, dy);
     Snd.clack();
     if (playing) {
+      G.bolaHit = true;
+      if (G.mode === 'vidas') { breakStreak(); loseLife(f.x); return; }
       const lost = Math.min(G.score, B.penalty);
-      G.score -= lost; G.scoreT = 0; G.scoreAmp = 0.5;
+      G.score -= lost; G.src.bola -= lost; G.scoreT = 0; G.scoreAmp = 0.5;
       popup(f.x, f.y - 12, '-' + B.penalty, CFG.colors.red, 2);
       breakStreak();
     }
@@ -1067,7 +1307,8 @@ function evaluateMulti() {
   if (n < 2 || !(G.state === 'play' || G.state === 'finale')) return;
   const m = multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1);
   const bonus = (n >= 4 ? CFG.multicut.bigBonusEach * Math.min(n, CFG.multicut.cap) : CFG.multicut.bonus[n]) * m;
-  addScore(bonus);
+  addScore(bonus, 'combos');
+  missionEvent('combo', n); tip('combo');
   G.bestMulti = Math.max(G.bestMulti, n);
   const x = stroke.lx, y = stroke.ly, name = NAMES[Math.min(n, 4)];
   spawnBubble(x, y - 16, name, true);
@@ -1080,18 +1321,44 @@ function evaluateMulti() {
   Snd.multi(n);
 }
 
-function endRound() {
+function endRound(text = '¡TIEMPO!') {
   G.state = 'finale'; G.finaleT = 1.4;
-  G.glotonT = 0;
+  G.glotonT = 0; G.queue.length = 0;
   slowMo(CFG.fx.finale.slow, CFG.fx.finale.slowDur);
   camEvent('finale', W / 2, H / 2);
-  showBanner('¡TIEMPO!', '', CFG.colors.red, 1.4);
+  showBanner(text, '', CFG.colors.red, 1.4);
   Snd.timeUp();
 }
 
 function showResults() {
   G.state = 'results'; G.resultsT = 0;
-  if (!isRelax() && G.score > G.best) { G.best = G.score; G.newBest = true; lsSet(LS_BEST, String(G.best)); }
+  // récord según el modo
+  const today = dateKey();
+  if (G.mode === 'classic' && G.score > G.best) { G.best = G.score; G.newBest = true; lsSet(LS_BEST, String(G.best)); }
+  if (G.mode === 'vidas' && G.score > PROF.best.vidas) { PROF.best.vidas = G.score; G.newBest = G.score > 0; }
+  if (G.mode === 'daily') {
+    const D = PROF.daily, prev = D.scores[today];
+    if (prev === undefined || G.score > prev) { D.scores[today] = G.score; G.newBest = prev !== undefined && G.score > prev; }
+    if (D.last !== today) {
+      const y = new Date(); y.setDate(y.getDate() - 1);
+      D.streak = D.last === dateKey(y) ? D.streak + 1 : 1; D.last = today; D.bestStreak = Math.max(D.bestStreak, D.streak);
+    }
+    const keys = Object.keys(D.scores).sort(); while (keys.length > 14) delete D.scores[keys.shift()];
+  }
+  // misiones de fin de partida
+  missionEvent('games');
+  if (isTimed() && !G.bolaHit && G.score > 0) missionEvent('clean');
+  // estadísticas
+  const T = PROF.totals;
+  PROF.games[G.mode] = (PROF.games[G.mode] || 0) + 1;
+  T.fruits += G.fruitsCut; T.trozos += G.trozos; T.perfect += G.perfects; T.picadito += G.picaditos; T.golden += G.goldens; T.cash += G.cashes; T.time += G.playTime;
+  PROF.bestCombo = Math.max(PROF.bestCombo, G.bestMulti); PROF.bestStreak = Math.max(PROF.bestStreak, G.maxStreak);
+  // experiencia: la partida + las misiones cumplidas
+  let base = G.mode === 'relax' ? Math.min(150, Math.floor(G.trozos / 3)) : G.mode === 'vidas' ? Math.min(300, G.fruitsCut * 2 + Math.floor(G.score / 40)) : Math.min(300, Math.floor(G.score / 15));
+  if (G.mode === 'daily') base = Math.round(base * 1.5);
+  base = Math.max(10, base);
+  G.res = grantXp(base + G.pendingXp); G.res.base = base; G.res.mxp = G.pendingXp;
+  saveProfile();
   const M = CFG.cam.margin, art = mk(W, H), g = art.getContext('2d');
   g.drawImage(bg, -M, -M); g.drawImage(paint, 0, 0);
   G.art = art; G.artFile = null;
@@ -1100,7 +1367,8 @@ function showResults() {
   const small = mk(W, H + 14), sg = small.getContext('2d');
   sg.fillStyle = '#120c18'; sg.fillRect(0, 0, W, H + 14);
   sg.drawImage(art, 0, 0);
-  sg.drawImage(textCanvas('CUCHARAZO - ' + (isRelax() ? G.trozos + ' TROZOS' : G.score + ' PTS'), 1, '#ffd400', '#000'), 4, H + 4);
+  const tag = G.mode === 'daily' ? 'DIARIO ' + dateLabel() + ' - ' : G.mode === 'vidas' ? '3 VIDAS - ' : '';
+  sg.drawImage(textCanvas('CUCHARAZO - ' + tag + (isRelax() ? G.trozos + ' TROZOS' : G.score + ' PTS'), 1, '#ffd400', '#000'), 4, H + 4);
   o.drawImage(small, 0, 0, out.width, out.height);
   if (out.toBlob) out.toBlob(b => { if (b) G.artFile = new File([b], 'cucharazo-obra.png', { type: 'image/png' }); }, 'image/png');
 }
@@ -1140,7 +1408,7 @@ cv.addEventListener('pointerdown', e => {
   if (stroke) return;
   const t = now();
   stroke = { id: ++strokeId, pid: e.pointerId, fams: new Set(), cuts: 0, lastCut: 0, lx: x, ly: y, juice: null, juiceT: 0, t0: t, px: x, py: y, pt: t, moved: 0, speed: 0 };
-  trail.push({ x, y, t, col: CFG.colors.trail, brk: true });
+  trail.push({ x, y, t, col: trailCol(), brk: true });
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
 });
 cv.addEventListener('pointermove', e => {
@@ -1154,7 +1422,7 @@ cv.addEventListener('pointermove', e => {
     if (G.state !== 'paused' && G.state !== 'results') trySegment(stroke.px, stroke.py, x, y, dt);
     stroke.speed = lerp(stroke.speed, d / dt, 0.5);
     if (stroke.speed > 400) Snd.swipe();
-    const col = G.glotonT > 0 ? CFG.colors.trailGold : stroke.juiceT > 0 ? stroke.juice : CFG.colors.trail;
+    const col = G.glotonT > 0 ? CFG.colors.trailGold : stroke.juiceT > 0 ? stroke.juice : trailCol();
     trail.push({ x, y, t, col });
     stroke.px = x; stroke.py = y; stroke.pt = t;
   }
@@ -1285,6 +1553,9 @@ const Snd = {
     this.tone(300 * k, 0.1, 'sine', 0.14, 900 * k, 0.05);
     this.hiss(0.18, 0.18, 420, 900, 'bandpass', 4);
   },
+  mission() { [784, 988, 1175, 1568].forEach((f, k) => this.tone(f, 0.12, 'square', 0.1, 0, k * 0.07)); },
+  levelUp() { [523, 659, 784, 1047, 1319, 1568].forEach((f, k) => { this.tone(f, 0.16, 'square', 0.11, 0, k * 0.08); this.tone(f / 2, 0.2, 'triangle', 0.08, 0, k * 0.08); }); },
+  lifeLost() { this.tone(330, 0.35, 'sawtooth', 0.16, 110); this.tone(165, 0.4, 'square', 0.1, 70, 0.05); },
   deflate() { this.tone(500, 0.35, 'sine', 0.16, 140); },
   recut(n) { this.tone(880 * Math.pow(1.12, Math.min(n, 8)), 0.06, 'triangle', 0.14, 0, 0.02); },
   picadito(perf) {
@@ -1326,7 +1597,10 @@ function physics(dt) {
       fruits.splice(i, 1);
       if (f.fam) { f.fam.alive--; f.fam.escaped = true; f.fam.done = true; }
       if (f.gen > 0) continue;   // un pedazo que se escapa no corta la racha
-      if (f.seen && !f.def.hazard && G.state === 'play' && G.streak > 0) breakStreak();
+      if (f.seen && !f.def.hazard && G.state === 'play') {
+        if (G.mode === 'vidas') loseLife(f.x);
+        if (G.streak > 0) breakStreak();
+      }
     }
   }
   for (let i = debris.length - 1; i >= 0; i--) {
@@ -1365,7 +1639,7 @@ function physics(dt) {
 
 function update(rdt) {
   G.rt += rdt;
-  const active = G.state === 'play' || G.state === 'finale' || G.state === 'title';
+  const active = G.state === 'play' || G.state === 'finale' || G.state === 'title' || G.state === 'coleccion' || G.state === 'stats';
   S.ts = active ? updateTimeScale(rdt) : 1;
   const wdt = rdt * S.ts;
   Snd.setSlow(S.ts);
@@ -1379,6 +1653,10 @@ function update(rdt) {
   G.disp += (G.score - G.disp) * Math.min(1, rdt * 14);
   if (Math.abs(G.score - G.disp) < 0.5) G.disp = G.score;
   if (banner) { banner.t += rdt; if (banner.t >= banner.life) banner = null; }
+  if (!toastCur && toasts.length) toastCur = toasts.shift();
+  if (toastCur) { toastCur.t += rdt; if (toastCur.t >= toastCur.life) toastCur = null; }
+  G.lifeT += rdt; G.screenT = (G.screenT || 0) + rdt;
+  if (G.state === 'play' || G.state === 'finale') G.playTime += rdt;
   for (let i = flashes.length - 1; i >= 0; i--) { flashes[i].t += rdt; if (flashes[i].t >= flashes[i].life) flashes.splice(i, 1); }
   if (stroke) {
     if (stroke.juiceT > 0) stroke.juiceT -= rdt;
@@ -1389,6 +1667,7 @@ function update(rdt) {
   while (trail.length && tNow - trail[0].t > CFG.swipe.trailLife) trail.shift();
 
   switch (G.state) {
+    case 'coleccion': case 'stats':
     case 'title':
       G.spawnT -= wdt;
       if (G.spawnT <= 0) { G.spawnT = CFG.spawn.titleGap; const k = pickKind(); spawnFruit(k === 'uva' ? 'naranja' : k); }
@@ -1400,22 +1679,25 @@ function update(rdt) {
         G.trozosT += rdt;
         break;
       }
-      G.timeLeft -= wdt;
-      const sec = Math.ceil(G.timeLeft);
-      if (sec !== G.lastSec) { G.lastSec = sec; G.secT = 0; if (sec <= 5 && sec > 0) Snd.tick(sec <= 3); if (sec === CFG.spawn.rushTime) { showBanner('¡A FONDO!', 'ULTIMOS ' + sec + ' SEGUNDOS', CFG.colors.red, 1.2); Snd.gloton(); } }
+      if (isTimed()) {
+        G.timeLeft -= wdt;
+        const sec = Math.ceil(G.timeLeft);
+        if (sec !== G.lastSec) { G.lastSec = sec; G.secT = 0; if (sec <= 5 && sec > 0) Snd.tick(sec <= 3); if (sec === CFG.spawn.rushTime) { showBanner('¡A FONDO!', 'ULTIMOS ' + sec + ' SEGUNDOS', CFG.colors.red, 1.2); Snd.gloton(); } }
+      } else G.elapsed += wdt;
       if (G.glotonT > 0) G.glotonT -= wdt;
+      // oleadas diseñadas: salen en su momento
+      for (let i = G.queue.length - 1; i >= 0; i--) { const q = G.queue[i]; q.t -= wdt; if (q.t <= 0) { spawnFruit(q.kind, q.o); G.queue.splice(i, 1); } }
       G.spawnT -= wdt;
       if (G.spawnT <= 0) {
-        const prog = clamp(1 - G.timeLeft / CFG.roundTime, 0, 1);
-        const Sp = CFG.spawn;
-        G.spawnT = G.glotonT > 0 ? Sp.glotonGap : G.timeLeft <= Sp.rushTime ? Sp.rushGap * rand(0.8, 1.2) : lerp(Sp.startGap, Sp.endGap, intensity()) * rand(0.85, 1.15);
+        const Sp = CFG.spawn, rush = isTimed() && G.timeLeft <= Sp.rushTime;
+        G.spawnT = G.glotonT > 0 ? Sp.glotonGap : rush ? Sp.rushGap * rr(0.8, 1.2) : lerp(Sp.startGap, Sp.endGap, intensity()) * rr(0.85, 1.15);
         spawnWave();
       }
       let anyFruit = false;
       for (const f of fruits) if (f.alive && !f.def.hazard && f.seen) { anyFruit = true; break; }
       if (!anyFruit) G.lastCut = Math.max(G.lastCut, G.rt - CFG.streak.timeout * 0.5);
       if (G.streak > 0 && G.rt - G.lastCut > CFG.streak.timeout) breakStreak();
-      if (G.timeLeft <= 0) { G.timeLeft = 0; endRound(); }
+      if (isTimed() && G.timeLeft <= 0) { G.timeLeft = 0; endRound(); }
       break;
     }
     case 'finale':
@@ -1424,6 +1706,15 @@ function update(rdt) {
       break;
     case 'results':
       G.resultsT += rdt;
+      // subida de nivel: se festeja un ratito después de mostrar los resultados
+      if (G.res && !G.resShown && G.resultsT > 1.3) {
+        G.resShown = true;
+        for (const u of G.res.ups) {
+          showBanner('¡NIVEL ' + u.level + '!', u.items.length ? 'DESBLOQUEASTE ' + u.items[0] : '', CFG.colors.gold, 2.2, 4);
+          for (const it of u.items) toast('¡DESBLOQUEASTE!', it + '  (EN COLECCION)', CFG.colors.gold);
+        }
+        if (G.res.ups.length) Snd.levelUp();
+      }
       break;
   }
   if (active) physics(wdt);
@@ -1620,6 +1911,7 @@ function drawRibbon(g, pts, tN, maxW) {
       if (w < 0.5) continue;
       let ww;
       if (pass === 0) { g.globalAlpha = 0.3 * age; g.fillStyle = smC[i] === CFG.colors.trail ? CFG.colors.trailGlow : smC[i]; ww = w + 2.5; }
+      else if (pass === 2 && smC[i][0] === 'h') { if (w < 2.4) continue; g.globalAlpha = 1; g.fillStyle = '#ffffff'; ww = Math.max(1, w - 2.2); g.fillRect(smX[i] - ww / 2, smY[i] - ww / 2, ww, ww); continue; }
       else if (pass === 1) { g.globalAlpha = 0.9; g.fillStyle = smC[i]; ww = w; }
       else { if (w < 2.4) continue; g.globalAlpha = 1; g.fillStyle = '#ffffff'; ww = Math.max(1, w - 2.2); }
       g.fillRect(smX[i] - ww / 2, smY[i] - ww / 2, ww, ww);
@@ -1647,7 +1939,7 @@ function drawTrail(g) {
       g.globalAlpha = 1;
     }
     const ang = Math.atan2(b.y - a.y, b.x - a.x) + Math.PI / 2;
-    drawSprite(g, SPOON, 3.5, 3.5, b.x, b.y, (a === b) ? 0 : ang);
+    drawSprite(g, SPOON, SPOON.width / 2, 3.5, b.x, b.y, (a === b) ? 0 : ang);
   }
 }
 
@@ -1705,7 +1997,8 @@ function drawHud(g) {
   const sBump = 1 + G.scoreAmp * (1 - springStep(G.scoreT, 4.5, 0.3));
   const sTxt = String(Math.round(G.disp)), sw = textW(sTxt, 2);
   drawText(g, sTxt, l + sw / 2, t, 2, C.text, 'center', C.shadow, sBump);
-  drawText(g, 'MEJOR ' + Math.max(G.best, G.score), l, t + 13, 1, C.dim);
+  drawText(g, (G.mode === 'daily' ? 'HOY ' : 'MEJOR ') + Math.max(bestForMode(), G.score), l, t + 13, 1, C.dim);
+  if (G.mode === 'daily') drawText(g, 'DIARIO ' + dateLabel(), l, t + 49, 1, '#5dffb0');
   const m = multiplier();
   if (m > 1) {
     const [bx, by] = hudBubblePos();
@@ -1714,10 +2007,19 @@ function drawHud(g) {
     g.drawImage(spr, bx - w / 2, by - h / 2, w, h);
   }
   // reloj 0:59 que late con rebote cada segundo; en los últimos 10 se pone rojo y late más
-  const tl = Math.max(0, Math.ceil(G.timeLeft)), low = G.timeLeft <= 10, last = G.timeLeft <= 5;
-  const tTxt = Math.floor(tl / 60) + ':' + String(tl % 60).padStart(2, '0');
-  const tBump = 1 + (last ? 0.45 : low ? 0.22 : 0.08) * (1 - springStep(G.secT, ts.f, ts.z));
-  drawText(g, tTxt, W / 2, t, 3, low ? C.red : C.gold, 'center', C.shadow, tBump);
+  if (G.mode === 'vidas') {
+    // 3 corazones; el que se pierde se infla y se apaga con rebote
+    for (let i = 0; i < CFG.vidas.lives; i++) {
+      const full = i < G.lives, justLost = i === G.lives && G.lifeT < 0.6;
+      const s = justLost ? 1 + 0.6 * (1 - springStep(G.lifeT, 4, 0.3)) : full ? 1 + 0.06 * Math.sin(G.rt * 5 + i) : 1;
+      drawHeart(g, W / 2 + (i - 1) * 18, t + 7, 2 * s, full || justLost ? C.red : '#3a2a44');
+    }
+  } else {
+    const tl = Math.max(0, Math.ceil(G.timeLeft)), low = G.timeLeft <= 10, last = G.timeLeft <= 5;
+    const tTxt = Math.floor(tl / 60) + ':' + String(tl % 60).padStart(2, '0');
+    const tBump = 1 + (last ? 0.45 : low ? 0.22 : 0.08) * (1 - springStep(G.secT, ts.f, ts.z));
+    drawText(g, tTxt, W / 2, t, 3, low ? C.red : C.gold, 'center', C.shadow, tBump);
+  }
   if (G.lockT > 0) {
     // multiplicador cobrado: barra que se vacía
     const bw = 50, k = G.lockT / CFG.multBubble.lockDur, hue = (G.rt * 200) % 360;
@@ -1752,27 +2054,160 @@ function drawBanner(g) {
   g.globalAlpha = 1;
 }
 
+const HEART = ['.##.##.', '#######', '#######', '.#####.', '..###..', '...#...'];
+function drawHeart(g, cx, cy, sc, col) {
+  const w = 7 * sc, h = 6 * sc, x0 = cx - w / 2, y0 = cy - h / 2;
+  g.fillStyle = '#120c18';
+  HEART.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === '#') g.fillRect(x0 + x * sc + sc * 0.5, y0 + y * sc + sc * 0.5, sc, sc); }));
+  g.fillStyle = col;
+  HEART.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === '#') g.fillRect(x0 + x * sc, y0 + y * sc, sc, sc); }));
+  g.fillStyle = 'rgba(255,255,255,.6)'; g.fillRect(x0 + sc, y0 + sc, sc, sc);
+}
+
+// Aviso abajo: entra con resorte, se queda y se va
+function drawToast(g) {
+  const T = toastCur;
+  if (!T) return;
+  const k = T.t / T.life, inS = springStep(T.t, 4, 0.55), out = k > 0.85 ? (k - 0.85) / 0.15 : 0;
+  const bw = W - 16, bh = T.b ? 21 : 13, x = 8, y = H - safe.b - bh - 6 + (1 - inS) * 30 + out * 30;
+  g.globalAlpha = 0.92 * (1 - out);
+  g.fillStyle = '#120c18'; g.fillRect(x + 1, y + 2, bw, bh);
+  g.fillStyle = '#231a30'; g.fillRect(x, y, bw, bh);
+  g.fillStyle = T.col; g.fillRect(x, y, bw, 1); g.fillRect(x, y + bh - 1, bw, 1); g.fillRect(x, y, 1, bh); g.fillRect(x + bw - 1, y, 1, bh);
+  drawText(g, T.a, W / 2, y + 4, 1, T.col, 'center');
+  if (T.b) drawText(g, T.b, W / 2, y + 12, 1, '#ffffff', 'center');
+  g.globalAlpha = 1;
+}
+
+function xpBar(g, x, y, w, frac, col) {
+  g.fillStyle = '#120c18'; g.fillRect(x, y, w, 4);
+  g.fillStyle = '#2a1f38'; g.fillRect(x + 1, y + 1, w - 2, 2);
+  g.fillStyle = col; g.fillRect(x + 1, y + 1, Math.round((w - 2) * clamp(frac, 0, 1)), 2);
+}
+
+function missionLine(g, m, y, flashDone) {
+  const t = missionTpl(m);
+  if (!t) return;
+  const done = m.done, col = done ? '#5dffb0' : '#d8ccf0';
+  drawText(g, (done ? '✓ ' : '- ') + t.text(m.goal), 8, y, 1, col);
+  drawText(g, done ? 'LISTO' : (m.prog >= 1000 ? Math.floor(m.prog) : Math.floor(m.prog)) + '/' + m.goal, W - 8, y, 1, done ? '#5dffb0' : CFG.colors.dim, 'right');
+}
+
+function equip(cat, key) {
+  const list = cat === 'spoon' ? SPOONS : cat === 'trail' ? TRAILS : BGS, it = list[key];
+  if (!it || PROF.level < it.lvl) { Snd.streakLost(); toast('BLOQUEADO', 'LLEGA A NIVEL ' + (it ? it.lvl : '?'), '#ff9ad8'); return; }
+  PROF.equip[cat] = key; saveProfile();
+  if (cat === 'spoon') SPOON = makeSpoon(key);
+  if (cat === 'trail') applyTrail();
+  if (cat === 'bg') { buildBg(); backdropT = -1; }
+  Snd.ui();
+}
+
 function drawTitle(g) {
   const C = CFG.colors, title = 'CUCHARAZO', sc = Math.max(2, Math.floor((W - 12) / textW(title, 1)));
-  let x = W / 2 - textW(title, sc) / 2;
-  const y = H * 0.2, sp = CFG.fx.textSpring;
+  let x = W / 2 - textW(title, sc) / 2, y = Math.max(safe.t + 22, H * 0.1);
+  const sp = CFG.fx.textSpring;
   for (let i = 0; i < title.length; i++) {
     const ch = title[i], c = textCanvas(ch, sc, i % 2 ? '#ff6a8a' : C.gold, C.shadow);
     const s = springStep(G.rt - 0.2 - i * 0.06, sp.f, sp.z), w = c.width * s, h = c.height * s;
     if (w > 0.3) g.drawImage(c, x + c.width / 2 - w / 2, y + Math.sin(G.rt * 4 + i * 0.6) * 3 + c.height / 2 - h / 2, w, h);
     x += textW(ch, sc) + sc;
   }
-  drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, y + sc * 5 + 10, 1, '#ffffff', 'center');
-  ['DESLIZA EL DEDO PARA CORTAR', 'POR EL CENTRO = CORTE PERFECTO', 'RE-CORTA LOS PEDAZOS = PICADITO', 'REVENTA LA BURBUJA X = MULTI +1', 'OJO CON LA BOLA 8: RESTA']
-    .forEach((s, i) => drawText(g, s, W / 2, H * 0.58 + i * 10, 1, C.dim, 'center'));
-  const bw = Math.floor((W - 20) / 2), by = H * 0.76;
-  button(g, 8, by, bw, 20, 'CLASICO', () => startMode('classic'), C.gold, 2);
-  button(g, 12 + bw, by, bw, 20, 'RELAX', () => startMode('relax'), '#9af0ff', 2);
-  drawText(g, '60 SEG - MEJOR ' + G.best, 8 + bw / 2, by + 24, 1, C.gold, 'center');
-  drawText(g, 'SIN RELOJ NI BOMBAS', 12 + bw * 1.5, by + 24, 1, '#9af0ff', 'center');
-  drawText(g, 'V' + VERSION, W - safe.r - 4, H - safe.b - 8, 1, '#5a4a70', 'right');
+  y += sc * 5 + 8;
+  // nivel y experiencia
+  drawText(g, 'NIVEL ' + PROF.level, 8, y, 1, C.gold);
+  drawText(g, PROF.xp + '/' + xpNeed(PROF.level) + ' XP', W - 8, y, 1, C.dim, 'right');
+  xpBar(g, 8, y + 7, W - 16, PROF.xp / xpNeed(PROF.level), C.gold);
+  y += 16;
+  // misiones
+  drawText(g, 'MISIONES', 8, y, 1, '#ffffff');
+  y += 9;
+  for (const m of PROF.missions) { missionLine(g, m, y); y += 9; }
+  // botones de modo (2x2) + colección / estadísticas
+  const bw = Math.floor((W - 20) / 2), bh = 19, by = Math.max(y + 10, H - safe.b - 78);
+  const newbie = onboardStage() === 0 && PROF.games.relax === 0;
+  if (newbie) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 5); drawText(g, 'TOCA CLASICO PARA EMPEZAR', W / 2, by - 10, 1, '#ffffff', 'center'); g.globalAlpha = 1; }
+  else drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, by - 10, 1, C.dim, 'center');
+  const playedToday = PROF.daily.last === dateKey();
+  button(g, 8, by, bw, bh, 'CLASICO', () => startMode('classic'), C.gold, 2);
+  button(g, 12 + bw, by, bw, bh, 'RELAX', () => startMode('relax'), '#9af0ff', 2);
+  button(g, 8, by + bh + 4, bw, bh, '3 VIDAS', () => startMode('vidas'), '#ff7a9a', 2);
+  button(g, 12 + bw, by + bh + 4, bw, bh, playedToday ? 'DIARIO✓' : 'DIARIO', () => startMode('daily'), '#5dffb0', 2);
+  const sy = by + (bh + 4) * 2 + 2;
+  button(g, 8, sy, bw, 13, 'COLECCION', () => { G.state = 'coleccion'; G.screenT = 0; }, '#c8b8e8');
+  button(g, 12 + bw, sy, bw, 13, 'ESTADISTICAS', () => { G.state = 'stats'; G.screenT = 0; }, '#c8b8e8');
+  drawText(g, 'V' + VERSION, W - safe.r - 4, safe.t + 20, 1, '#5a4a70', 'right');
   button(g, safe.l + 3, safe.t + 3, 30, 13, 'MENU', goMenu, '#c8b8e8');
   iconBtns(g, false);
+}
+
+function screenBg(g, title, col) {
+  g.fillStyle = '#0a0610'; g.globalAlpha = 0.88; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+  drawText(g, title, W / 2, safe.t + 20, 3, col, 'center', CFG.colors.shadow, springStep(G.screenT || 0, 4, 0.4));
+}
+
+// Colección: cucharas, estelas y fondos. Se desbloquean subiendo de nivel.
+function drawCollection(g) {
+  const C = CFG.colors;
+  screenBg(g, 'COLECCION', C.gold);
+  let y = safe.t + 42;
+  drawText(g, 'NIVEL ' + PROF.level + '  -  ' + PROF.xp + '/' + xpNeed(PROF.level) + ' XP', W / 2, y, 1, C.dim, 'center');
+  y += 12;
+  const sections = [['CUCHARAS', SPOONS, 'spoon'], ['ESTELAS', TRAILS, 'trail'], ['FONDOS', BGS, 'bg']];
+  for (const [label, list, cat] of sections) {
+    const keys = Object.keys(list), bs = 22, gap = 3, tot = keys.length * (bs + gap) - gap;
+    drawText(g, label, 8, y, 1, '#ffffff');
+    drawText(g, list[PROF.equip[cat]].name, W - 8, y, 1, C.gold, 'right');
+    y += 9;
+    keys.forEach((k, i) => {
+      const it = list[k], open = PROF.level >= it.lvl, on = PROF.equip[cat] === k, x = (W - tot) / 2 + i * (bs + gap);
+      button(g, x, y, bs, bs, (g2, bx, by) => {
+        if (cat === 'spoon') {
+          const sp = makeSpoonCached(k); g2.drawImage(sp, bx + bs / 2 - sp.width / 2, by + 4, sp.width, sp.height);
+        } else if (cat === 'trail') {
+          for (let j = 0; j < 14; j++) {
+            const col = it.rainbow ? `hsl(${j * 26},100%,70%)` : j < 7 ? it.glow : it.col, w2 = 1 + Math.sin(j / 13 * Math.PI) * 2.5;
+            g2.fillStyle = col; g2.fillRect(bx + 4 + j, by + 17 - j - w2 / 2, w2, w2);
+          }
+        } else {
+          const q = 5;
+          for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) { g2.fillStyle = (a + b) & 1 ? it.a : it.b; g2.fillRect(bx + 1 + a * q, by + 1 + b * q, q, q); }
+          g2.fillStyle = it.grout; g2.fillRect(bx + 1, by + 11, bs - 2, 1);
+        }
+        if (!open) {
+          g2.fillStyle = '#0a0610'; g2.globalAlpha = 0.75; g2.fillRect(bx + 1, by + 1, bs - 2, bs - 2); g2.globalAlpha = 1;
+          drawText(g2, 'NV' + it.lvl, bx + bs / 2, by + 9, 1, '#9a8cb0', 'center');
+        }
+      }, () => equip(cat, k), on ? C.gold : open ? '#6a5a80' : '#3a2e48');
+    });
+    y += bs + 10;
+  }
+  drawText(g, 'SUBI DE NIVEL JUGANDO Y CON MISIONES', W / 2, y, 1, C.dim, 'center');
+  button(g, W / 2 - 35, H - safe.b - 24, 70, 16, 'VOLVER', () => { G.state = 'title'; }, '#c8b8e8');
+}
+const spoonCache = {};
+function makeSpoonCached(k) { return spoonCache[k] || (spoonCache[k] = makeSpoon(k)); }
+
+function drawStats(g) {
+  const C = CFG.colors, T = PROF.totals, D = PROF.daily;
+  screenBg(g, 'ESTADISTICAS', '#9af0ff');
+  const mins = Math.floor(T.time / 60), games = PROF.games.classic + PROF.games.relax + PROF.games.vidas + PROF.games.daily;
+  const rows = [
+    ['NIVEL', PROF.level], ['PARTIDAS', games], ['TIEMPO JUGADO', mins + ' MIN'], null,
+    ['RECORD CLASICO', G.best], ['RECORD 3 VIDAS', PROF.best.vidas], ['DIARIO HOY', D.scores[dateKey()] != null ? D.scores[dateKey()] : '-'],
+    ['RACHA DE DIAS', D.streak + ' (MAX ' + D.bestStreak + ')'], null,
+    ['FRUTAS CORTADAS', T.fruits], ['TROZOS EN RELAX', T.trozos], ['CORTES PERFECTOS', T.perfect], ['PICADITOS', T.picadito],
+    ['MANGOS DORADOS', T.golden], ['BURBUJAS REVENTADAS', T.cash], ['MEJOR COMBO', PROF.bestCombo ? 'X' + PROF.bestCombo : '-'], ['MEJOR RACHA', PROF.bestStreak],
+  ];
+  let y = safe.t + 44;
+  for (const r of rows) {
+    if (!r) { y += 5; continue; }
+    drawText(g, r[0], 10, y, 1, C.dim);
+    drawText(g, String(r[1]), W - 10, y, 1, '#ffffff', 'right');
+    y += 10;
+  }
+  drawText(g, 'CUCHARAZO V' + VERSION, W / 2, y + 6, 1, '#5a4a70', 'center');
+  button(g, W / 2 - 35, H - safe.b - 24, 70, 16, 'VOLVER', () => { G.state = 'title'; }, '#c8b8e8');
 }
 
 function drawPause(g) {
@@ -1782,46 +2217,61 @@ function drawPause(g) {
   button(g, x, H * 0.45, bw, 18, 'SEGUIR', resume, CFG.colors.gold, 2);
   if (isRelax()) button(g, x, H * 0.45 + 26, bw, 14, 'TERMINAR', () => { G.state = 'play'; fruits.length = 0; showResults(); }, '#9af0ff');
   else button(g, x, H * 0.45 + 26, bw, 14, 'REINICIAR', startGame, '#c8b8e8');
-  button(g, x, H * 0.45 + 46, bw, 14, 'MENU', goMenu, '#c8b8e8');
+  button(g, x, H * 0.45 + 46, bw, 14, 'INICIO', goTitle, '#c8b8e8');
 }
 
 function drawResults(g) {
-  const C = CFG.colors, sp = CFG.fx.textSpring, e = springStep(G.resultsT, 2.2, 0.55);
-  g.fillStyle = '#0a0610'; g.globalAlpha = 0.85 * clamp(G.resultsT * 3, 0, 1); g.fillRect(0, 0, W, H); g.globalAlpha = 1;
-  let y = safe.t + 8;
-  drawText(g, 'TU OBRA', W / 2, y, 3, C.gold, 'center', C.shadow, springStep(G.resultsT - 0.05, sp.f, sp.z));
-  y += 22;
-  const sc = 0.5 * e, tw = W * sc, th = H * sc, tx = W / 2 - tw / 2, cy = y + H * 0.25;
+  const C = CFG.colors, sp = CFG.fx.textSpring, e = springStep(G.resultsT, 2.2, 0.55), relax = isRelax(), RS = G.res;
+  g.fillStyle = '#0a0610'; g.globalAlpha = 0.88 * clamp(G.resultsT * 3, 0, 1); g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+  let y = safe.t + 6;
+  const head = G.mode === 'daily' ? 'DESAFIO ' + dateLabel() : G.mode === 'vidas' ? '3 VIDAS' : 'TU OBRA';
+  drawText(g, head, W / 2, y, 2, G.mode === 'daily' ? '#5dffb0' : G.mode === 'vidas' ? '#ff7a9a' : C.gold, 'center', C.shadow, springStep(G.resultsT - 0.05, sp.f, sp.z));
+  y += 14;
+  // "Tu obra" en un cuadrito
+  const th = Math.round(H * 0.27 * e), tw = Math.round(th * W / H), tx = W / 2 - tw / 2;
   if (tw > 2) {
-    const ty = cy - th / 2;
-    g.fillStyle = '#4a2a10'; g.fillRect(tx - 4, ty - 4, tw + 8, th + 8);
-    g.fillStyle = '#8a5a2a'; g.fillRect(tx - 3, ty - 3, tw + 6, th + 6);
-    g.fillStyle = '#c08040'; g.fillRect(tx - 3, ty - 3, tw + 6, 1);
-    if (G.art) g.drawImage(G.art, tx, ty, tw, th);
+    g.fillStyle = '#4a2a10'; g.fillRect(tx - 3, y - 3, tw + 6, th + 6);
+    g.fillStyle = '#8a5a2a'; g.fillRect(tx - 2, y - 2, tw + 4, th + 4);
+    g.fillStyle = '#c08040'; g.fillRect(tx - 2, y - 2, tw + 4, 1);
+    if (G.art) g.drawImage(G.art, tx, y, tw, th);
   }
-  y += H * 0.5 + 10;
-  if (isRelax()) {
-    drawText(g, G.trozos + ' TROZOS', W / 2, y, 2, '#9af0ff', 'center', C.shadow, springStep(G.resultsT - 0.3, sp.f, sp.z));
-    y += 14;
-    drawText(g, G.fruitsCut + ' FRUTAS', W / 2, y, 1, '#ffffff', 'center');
-    y += 10;
-  } else {
-  drawText(g, String(G.score), W / 2, y, 3, '#ffffff', 'center', C.shadow, springStep(G.resultsT - 0.3, sp.f, sp.z));
-  y += 18;
+  y += Math.round(H * 0.27) + 7;
+  // número principal
+  drawText(g, relax ? G.trozos + ' TROZOS' : String(G.score), W / 2, y, relax ? 2 : 3, relax ? '#9af0ff' : '#ffffff', 'center', C.shadow, springStep(G.resultsT - 0.3, sp.f, sp.z));
+  y += relax ? 13 : 18;
   if (G.newBest) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 6); drawText(g, '¡NUEVO RECORD!', W / 2, y, 1, '#5dffb0', 'center', C.shadow, springStep(G.resultsT - 0.5, sp.f, sp.z)); g.globalAlpha = 1; }
-  else drawText(g, 'MEJOR ' + G.best, W / 2, y, 1, C.dim, 'center');
+  else if (!relax) drawText(g, (G.mode === 'daily' ? 'MEJOR HOY ' : 'MEJOR ') + bestForMode(), W / 2, y, 1, C.dim, 'center');
+  else drawText(g, G.fruitsCut + ' FRUTAS', W / 2, y, 1, C.dim, 'center');
   y += 10;
-  drawText(g, 'RACHA MAX ' + G.maxStreak + '   FRUTAS ' + G.fruitsCut, W / 2, y, 1, '#ffffff', 'center');
-  y += 9;
-  if (G.bestMulti >= 2) { drawText(g, 'MEJOR COMBO X' + G.bestMulti, W / 2, y, 1, '#ff9ad8', 'center'); y += 9; }
-  if (G.bestPicadito >= 3) { drawText(g, 'MEJOR PICADITO ' + G.bestPicadito + ' CORTES', W / 2, y, 1, '#9af0ff', 'center'); y += 9; }
-  if (G.bestCash >= 3) drawText(g, 'MEJOR BURBUJA X' + G.bestCash, W / 2, y, 1, '#ffd400', 'center');
+  // desglose: de dónde salieron los puntos
+  if (!relax && G.src) {
+    const rows = [['CORTES', G.src.cortes, '#ffffff'], ['COMBOS', G.src.combos, '#ff9ad8'], ['PICADITOS', G.src.picaditos, '#9af0ff'], ['BOLA 8', G.src.bola, C.red]].filter(r => r[1]);
+    rows.forEach((r, i) => {
+      const col = i % 2, row = Math.floor(i / 2), x0 = col ? W / 2 + 4 : 8, x1 = col ? W - 8 : W / 2 - 4, yy = y + row * 9;
+      const show = Math.round(r[1] * clamp((G.resultsT - 0.4 - i * 0.12) / 0.5, 0, 1));
+      drawText(g, r[0], x0, yy, 1, C.dim);
+      drawText(g, (show > 0 ? '+' : '') + show, x1, yy, 1, r[2], 'right');
+    });
+    y += Math.ceil(rows.length / 2) * 9 + 3;
+    if (G.mode === 'daily') { drawText(g, 'RACHA DE DIAS: ' + PROF.daily.streak, W / 2, y, 1, '#5dffb0', 'center'); y += 9; }
   }
-  const by = Math.min(H - safe.b - 24, y + 14), bw = Math.floor((W - 16) / 3) - 3;
+  // experiencia ganada
+  if (RS) {
+    const k = clamp((G.resultsT - 0.7) / 0.9, 0, 1), ek = 1 - Math.pow(1 - k, 3);
+    const lvl = ek < 1 || !RS.ups.length ? RS.from.level : RS.to.level;
+    const frac = RS.ups.length ? (ek < 1 ? lerp(RS.from.xp / xpNeed(RS.from.level), 1, ek) : RS.to.xp / xpNeed(RS.to.level)) : lerp(RS.from.xp, RS.to.xp, ek) / xpNeed(RS.to.level);
+    drawText(g, 'NIVEL ' + lvl, 8, y, 1, C.gold);
+    drawText(g, '+' + Math.round(RS.gain * ek) + ' XP' + (RS.mxp ? '  (MISIONES +' + RS.mxp + ')' : ''), W - 8, y, 1, '#ffffff', 'right');
+    xpBar(g, 8, y + 7, W - 16, frac, C.gold);
+    y += 15;
+  }
+  // misiones
+  for (const m of PROF.missions) { missionLine(g, m, y); y += 9; }
+  const by = Math.max(y + 4, Math.min(H - safe.b - 24, y + 14)), bw = Math.floor((W - 16) / 3) - 3;
   if (G.resultsT > 0.6) {
     button(g, 6, by, bw, 18, 'OTRA', () => startMode(G.mode), C.gold, 2);
     button(g, 6 + bw + 4, by, bw, 18, 'GUARDAR', saveArt, '#8af0ff');
-    button(g, 6 + (bw + 4) * 2, by, bw, 18, 'MENU', goMenu, '#c8b8e8');
+    button(g, 6 + (bw + 4) * 2, by, bw, 18, 'INICIO', goTitle, '#c8b8e8');
   }
 }
 
@@ -1842,10 +2292,13 @@ function render() {
   if (G.glotonT > 0) frameBorder(ctx, CFG.colors.gold, 0.35 + 0.25 * Math.sin(G.rt * TAU * CFG.cam.glotonHz));
   drawTrail(ctx);
   if (G.state === 'title') drawTitle(ctx);
+  else if (G.state === 'coleccion') drawCollection(ctx);
+  else if (G.state === 'stats') drawStats(ctx);
   else if (G.state === 'play' || G.state === 'finale' || G.state === 'paused') drawHud(ctx);
   drawBanner(ctx);
   if (G.state === 'paused') drawPause(ctx);
   if (G.state === 'results') drawResults(ctx);
+  drawToast(ctx);
 }
 
 let last = 0;
@@ -1860,7 +2313,8 @@ function frame(ts) {
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 resize();
-window.__cz = { get bubbles() { return bubbles; }, spawnBubble, get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
+refreshMissions();
+window.__cz = { PROF, MISSIONS, missionEvent, refreshMissions, goTitle, startMode, equip, grantXp, get bubbles() { return bubbles; }, spawnBubble, get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
 requestAnimationFrame(frame);
 })();
 </script>
