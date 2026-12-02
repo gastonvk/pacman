@@ -1,7 +1,9 @@
-# Queso Feroz 🧀
+# Juegos 🎮
 
-Juego web de laberinto para iPhone (Safari): un ratón junta quesos mientras lo persiguen gatos.
-Es un solo archivo `index.html` con HTML, CSS y JavaScript puros, sin librerías externas.
+Sitio con dos juegos web para iPhone (Safari), cada uno en un solo `index.html` sin librerías externas.
 
-- **Controles:** deslizá el dedo en cualquier parte de la pantalla, o usá las flechas del teclado. `P` pausa y `M` silencia.
-- **Queso rojo:** 7 segundos de modo feroz para comerte a los gatos.
+- **`/`** — menú para elegir el juego.
+- **`/queso-feroz/`** — Queso Feroz: laberinto neón, un ratón junta quesos y escapa de los gatos.
+- **`/cucharazo/`** — Cucharazo: 60 segundos cortando frutas a cucharazos en pixel art. Rachas, combos, burbujas de multiplicador y un fondo que se ensucia ("Tu obra").
+
+Los valores ajustables de cada juego están en un objeto de configuración al principio de su script (`FX` en Queso Feroz y `CFG` en Cucharazo).
