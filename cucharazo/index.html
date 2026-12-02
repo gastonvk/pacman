@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '1.7';
+const VERSION = '1.8';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -129,6 +129,8 @@ const CFG = {
   // fondo manchado durante el juego: más oscuro y desenfocado (en "Tu obra" se ve nítido)
   paintView: { alpha: 0.5, blur: 5, dim: 0.22, lickAlpha: 0.55 },
   // brillo de las frutas para distinguirlas del fondo
+  // burbujas de combo cortables en Relax (solo visual)
+  bubbleCut: { maxGen: 2, shrink: 0.7, drift: [28, 45], life: [0.7, 1.0], delay: 0.1 },
   fruitGlow: { outer: 3.2, outerAlpha: 0.55, inner: 1.5, innerAlpha: 0.3, pulse: 0.12 },
   // latido de los peligros (ají y huevo): "lub-dub" de corazón para reconocerlos de lejos
   heartbeat: { period: 0.8, scale: 0.09, glow: 0.35 },
@@ -216,7 +218,7 @@ const GL = {
   '!': ['#', '#', '#', '.', '#'], '¡': ['#', '.', '#', '#', '#'], '+': ['...', '.#.', '###', '.#.', '...'],
   '-': ['...', '...', '###', '...', '...'], ':': ['.', '#', '.', '#', '.'], '.': ['.', '.', '.', '.', '#'],
   '/': ['..#', '..#', '.#.', '#..', '#..'], '?': ['##.', '..#', '.#.', '...', '.#.'], '¿': ['.#.', '...', '.#.', '#..', '.##'],
-  '=': ['...', '###', '...', '###', '...'], "'": ['#', '#', '.', '.', '.'], ' ': ['..', '..', '..', '..', '..'],
+  '=': ['...', '###', '...', '###', '...'], ',': ['.', '.', '.', '#', '#'], "'": ['#', '#', '.', '.', '.'], ' ': ['..', '..', '..', '..', '..'],
 };
 const norm = s => String(s).toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 function textW(s, sc) {
@@ -359,8 +361,7 @@ function bubbleSprite(r, text, sc) {
     }
   }
   g.putImageData(img, 0, 0);
-  const t = textCanvas(text, sc, '#ffffff', '#1d3d63');
-  g.drawImage(t, Math.round(m - t.width / 2), Math.round(m - t.height / 2));
+  if (text) { const t = textCanvas(text, sc, '#ffffff', '#1d3d63'); g.drawImage(t, Math.round(m - t.width / 2), Math.round(m - t.height / 2)); }
   bubbleCache.set(key, c);
   return c;
 }
@@ -579,10 +580,32 @@ function spawnBubble(x, y, text, big) {
   const sc = 1, F = CFG.fx;
   const r = Math.max(8, textW(text, sc) / 2 + 3);
   // como máximo 2 a la vez: la más vieja se va
-  while (bubbles.length >= F.bubbleMax) bubbles.shift();
-  bubbles.push({ x: clamp(x, r + 2, W - r - 2), y: clamp(y - F.bubbleOffset, r + 30, H - r), r, text, sc, t: 0, life: big ? F.bubbleBigLife : F.bubbleLife, ph: rand(0, TAU), spr: bubbleSprite(r, text, sc) });
+  const moms = bubbles.filter(b => !b.gen);
+  if (moms.length >= F.bubbleMax) bubbles.splice(bubbles.indexOf(moms[0]), 1);
+  bubbles.push({ gen: 0, vx: 0, vy: 0, born: now(), x: clamp(x, r + 2, W - r - 2), y: clamp(y - F.bubbleOffset, r + 30, H - r), r, text, sc, t: 0, life: big ? F.bubbleBigLife : F.bubbleLife, ph: rand(0, TAU), spr: bubbleSprite(r, text, sc) });
   Snd.blub();
 }
+// Relax: las burbujas de combo se pueden cortar (solo visual). 1 → 2 → 4, y la última explota.
+function tryCutBubbles(x0, y0, x1, y1) {
+  const B = CFG.bubbleCut, t = now();
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const b = bubbles[i];
+    if (t - b.born < B.delay || b.t < 0.08) continue;
+    if (segDist(x0, y0, x1, y1, b.x, b.y) > b.r) continue;
+    bubbles.splice(i, 1);
+    if (b.gen >= B.maxGen) { popBubble(b.x, b.y, b.r); continue; }
+    const L = Math.hypot(x1 - x0, y1 - y0) || 1, nx = -(y1 - y0) / L, ny = (x1 - x0) / L, r = Math.max(4, b.r * B.shrink);
+    for (const sgn of [1, -1]) {
+      const sp = rand(B.drift[0], B.drift[1]);
+      bubbles.push({ gen: b.gen + 1, x: b.x + nx * sgn * r * 0.5, y: b.y + ny * sgn * r * 0.5, vx: nx * sgn * sp + (x1 - x0) / L * 15, vy: ny * sgn * sp - 10,
+        r, text: '', sc: 1, t: 0.02, life: rand(B.life[0], B.life[1]), ph: rand(0, TAU), spr: bubbleSprite(Math.round(r), '', 1), born: t });
+    }
+    // gotitas de agua al cortarla
+    for (let k = 0; k < 8; k++) { const a = rand(0, TAU); parts.push({ x: b.x + Math.cos(a) * b.r, y: b.y + Math.sin(a) * b.r, vx: Math.cos(a) * 35, vy: Math.sin(a) * 35, life: 0.25, col: CFG.colors.bubble, s: 1, stamp: false, g: 0.4 }); }
+    Snd.bubbleCut(b.gen);
+  }
+}
+
 function popBubble(x, y, r) {
   ring(x, y, r, CFG.colors.bubble, 0.15);
   for (let i = 0; i < 10; i++) {
@@ -754,6 +777,7 @@ function trySegment(sx0, sy0, sx1, sy1, dt) {
   if (dt <= 0 || len / dt < CFG.swipe.minSpeed) return;
   const [x0, y0] = toWorld(sx0, sy0), [x1, y1] = toWorld(sx1, sy1);
   tryPopMB(x0, y0, x1, y1);
+  if (isRelax()) tryCutBubbles(x0, y0, x1, y1);
   const t = now();
   for (let i = 0, n = fruits.length; i < n; i++) {
     const f = fruits[i];
@@ -1224,6 +1248,12 @@ const Snd = {
     this.hiss(0.5, 0.15, 3000, 9000, 'bandpass', 0.6);
     this.tone(160, 0.3, 'sine', 0.35, 60);
   },
+  bubbleCut(gen) {   // "blub": soplo de aire bajo el agua
+    const k = 1 + gen * 0.25;
+    this.tone(170 * k, 0.16, 'sine', 0.3, 520 * k);
+    this.tone(300 * k, 0.1, 'sine', 0.14, 900 * k, 0.05);
+    this.hiss(0.18, 0.18, 420, 900, 'bandpass', 4);
+  },
   deflate() { this.tone(500, 0.35, 'sine', 0.16, 140); },
   recut(n) { this.tone(880 * Math.pow(1.12, Math.min(n, 8)), 0.06, 'triangle', 0.14, 0, 0.02); },
   picadito(perf) {
@@ -1296,6 +1326,7 @@ function physics(dt) {
   for (let i = bubbles.length - 1; i >= 0; i--) {
     const b = bubbles[i];
     b.t += dt; b.y -= CFG.fx.bubbleRise * dt * clamp(b.t * 3, 0, 1); b.x += Math.sin(b.t * 5 + b.ph) * 12 * dt;
+    if (b.gen) { b.x += b.vx * dt; b.y += b.vy * dt; const d = Math.pow(0.25, dt); b.vx *= d; b.vy *= d; }
     if (b.t >= b.life) { popBubble(b.x, b.y, b.r); bubbles.splice(i, 1); }
   }
 }
@@ -1796,7 +1827,7 @@ function frame(ts) {
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 resize();
-window.__cz = { get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
+window.__cz = { get bubbles() { return bubbles; }, spawnBubble, get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
 requestAnimationFrame(frame);
 })();
 </script>
