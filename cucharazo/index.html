@@ -44,9 +44,14 @@ const CFG = {
            glotonGap: 0.24, titleGap: 1.5, apexMin: 0.45, apexMax: 0.82 },
   weights: { naranja: 10, manzana: 10, banana: 6, sandia: 5, coco: 5, frutilla: 6, kiwi: 6, uva: 4 },
   goldenChance: 0.025,
-  hazards: { from: 8, aji: 0.07, huevo: 0.05 },
+  hazards: { from: 6, bola: 0.1 },
+  // Bola 8: objeto que resta puntos. Negra, más lenta que las frutas, con halo rojo que late.
+  bola: { penalty: 150, knock: 120 },
   swipe: { minSpeed: 130, trailLife: 0.13, trailWidth: 5 },
-  streak: { timeout: 1.8, levels: [0, 5, 15, 30, 50] },
+  streak: { timeout: 1.8, levels: [0, 5, 12, 22, 35, 50, 70, 95] },   // racha necesaria para x1..x8
+  // Burbuja de multiplicador: flota arriba mientras hay racha. Reventarla = multiplicador +1
+  // congelado por unos segundos, pero la racha muere ahí (no sigue creciendo).
+  multBubble: { lockDur: 6, zoneTop: 44, zoneBottom: 64, hitTol: 0.7, wander: 2.2, alpha: 0.7 },   // zona en pixeles de arte bajo el marcador
   multicut: { window: 0.2, bonus: [0, 0, 20, 50], bigBonusEach: 100, cap: 8 },
   perfect: { radius: 0.25, bonus: 0.5 },   // corte perfecto: pasar por el centro (25 % del radio) → mitades simétricas
   // Re-corte: las frutas grandes/medianas se parten en dos y los pedazos se pueden volver a cortar
@@ -87,6 +92,8 @@ const CFG = {
       picadito:{ amp: 0.14, hold: 0.35, focus: 0.6, kick: 2.0 },
       gloton:  { amp: 0.11, hold: 0.35, focus: 0.4, kick: 1.6 },
       aji:     { punch: -0.7, kick: 3.2 },
+      bola:    { punch: -0.6, kick: 3.4 },
+      cashout: { amp: 0.16, hold: 0.4, focus: 0.5, kick: 2.2 },
       huevo:   { punch: -0.3, kick: 1.8 },
       finale:  { amp: 0.08, hold: 0.9, focus: 0.15 },
       lose:    { kick: 1.2 },
@@ -132,6 +139,7 @@ const DEFS = {
   kiwi:     { r: 6, pts: 30, skin: ['#2e200a', '#6e5022', '#8d6a32', '#b08a4a'], flesh: '#7ccf2e', juice: '#6cbf1e', pattern: 'fuzz', speed: 1.12, size: 0.35 },
   uva:      { r: 4, pts: 10, skin: ['#220a36', '#5a1f86', '#8a3dc0', '#c08af0'], flesh: '#c8f0a0', juice: '#7a2aa8', size: 0.2 },
   mango:    { r: 7, ry: 6, pts: 100, skin: ['#6a3c00', '#e0a000', '#ffd400', '#fff6a0'], flesh: '#ffcf30', juice: '#ffd400', golden: true, speed: 1.2, size: 0.4 },
+  bola:     { r: 9.5, hazard: 'bola', skin: ['#000000', '#0c0c12', '#24242e', '#d8d8e8'], edge: '#7a7a92', juice: '#ffffff', shape: 'ball', speed: 0.72, spin: 1.2, size: 0.5 },
   aji:      { r: 9, ry: 3, hazard: 'aji', skin: ['#3a0000', '#b00010', '#e81c1c', '#ff7a6a'], juice: '#ff2a00', shape: 'chili', spin: 3, size: 0.4 },
   huevo:    { r: 6, ry: 7, hazard: 'huevo', skin: ['#4a4a2e', '#b8b890', '#dedec0', '#f6f6e6'], juice: '#7ab02a', pattern: 'spots', size: 0.4 },
 };
@@ -258,7 +266,7 @@ function makeFruitSprite(def) {
     if (!inside(x, y)) continue;
     const nx = (x + 0.5 - cx) / r, ny = (y + 0.5 - cy) / ry;
     const edge = !inside(x + 1, y) || !inside(x - 1, y) || !inside(x, y + 1) || !inside(x, y - 1);
-    if (edge) { put(x, y, sk[0]); continue; }
+    if (edge) { put(x, y, def.edge ? rgb(def.edge) : sk[0]); continue; }
     if (def.shape === 'slice') {
       const dd = Math.sqrt(nx * nx + ny * ny);
       put(x, y, dd > 0.78 ? sk[1] : dd > 0.66 ? rgb('#f2f0c8') : ((x * 3 + y * 5) % 9 === 0 && dd < 0.55 ? rgb('#1a1010') : rgb(def.flesh)));
@@ -275,7 +283,20 @@ function makeFruitSprite(def) {
     if (def.pattern === 'spots' && (x * 5 + y * 3) % 9 === 0) col = rgb('#6a8a2a');
     if (def.shape === 'banana' && Math.abs(nx) > 0.82) col = sk[0];
     if (def.shape === 'chili' && nx < -0.78) col = rgb('#2f8a2a');
+    if (def.shape === 'ball') {   // bola de billar: negra con brillo y luz de borde abajo a la derecha
+      const dd = nx * nx + ny * ny;
+      col = sk[1];
+      if (nx + ny > 0.9 && dd > 0.55) col = rgb('#3a3a4c');
+      if (Math.hypot(nx + 0.38, ny + 0.42) < 0.2) col = sk[3];
+      else if (Math.hypot(nx + 0.38, ny + 0.42) < 0.32) col = sk[2];
+    }
     put(x, y, col);
+  }
+  if (def.shape === 'ball') {   // círculo blanco con el 8
+    const ox = Math.floor(cx) + 1, oy = Math.floor(cy) - 0;
+    for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) if (x * x + y * y <= 17) { const px = ox + x - 1, py = oy + y; if (px >= 0 && py >= 0 && px < w && py < h) put(px, py, rgb('#f4f4f4')); }
+    const G8 = ['.#.', '#.#', '.#.', '#.#', '.#.'];
+    for (let y = 0; y < 5; y++) for (let x = 0; x < 3; x++) if (G8[y][x] === '#') put(ox - 2 + x, oy - 2 + y, rgb('#111118'));
   }
   if (def.stem) { const sx = Math.floor(cx); for (let y = Math.floor(cy - ry) - 3; y < Math.floor(cy - ry) + 1; y++) if (y >= 0) put(sx, y, rgb('#5a3a1a')); }
   if (def.leaf) {
@@ -556,7 +577,8 @@ function showBanner(text, sub, col, life = 1.3, sc = 3) { banner = { text, sub, 
 // =====================================================================
 //  Juego
 // =====================================================================
-function multiplier() { const L = CFG.streak.levels; let m = 1; for (let i = 1; i < L.length; i++) if (G.streak >= L[i]) m = i + 1; return m; }
+function streakMult() { const L = CFG.streak.levels; let m = 1; for (let i = 1; i < L.length; i++) if (G.streak >= L[i]) m = i + 1; return m; }
+function multiplier() { return G.lockT > 0 ? G.lockMult : streakMult(); }
 function ptsFor(def, hit) { return Array.isArray(def.pts) ? def.pts[Math.min(hit, def.pts.length) - 1] : def.pts; }
 function hudBubblePos() { return [safe.l + 14, safe.t + 34]; }
 
@@ -600,8 +622,7 @@ function spawnWave() {
   for (let i = 0; i < n; i++) {
     if (!glot && elapsed > CFG.hazards.from) {
       const r = Math.random();
-      if (r < CFG.hazards.aji) { spawnFruit('aji'); continue; }
-      if (r < CFG.hazards.aji + CFG.hazards.huevo) { spawnFruit('huevo'); continue; }
+      if (r < CFG.hazards.bola) { spawnFruit('bola'); continue; }
     }
     if (Math.random() < CFG.goldenChance * (glot ? 2 : 1)) { spawnFruit('mango'); continue; }
     const k = pickKind();
@@ -615,8 +636,8 @@ function spawnWave() {
 function resetRound() {
   fruits.length = debris.length = parts.length = drips.length = licks.length = flashes.length = bubbles.length = popups.length = rings.length = 0;
   pctx.clearRect(0, 0, W, H);
-  Object.assign(G, { score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, bestMulti: 0, bestPicadito: 0, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
-  S.hitstop = S.slowT = 0; CAM.holds.length = 0;
+  Object.assign(G, { score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, bestMulti: 0, bestPicadito: 0, bestCash: 0, lockT: 0, lockMult: 1, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
+  S.hitstop = S.slowT = 0; CAM.holds.length = 0; MB = null;
 }
 
 function startGame() {
@@ -627,22 +648,70 @@ function startGame() {
 }
 
 function breakStreak() {
+  if (G.lockT > 0) return;   // con el multiplicador congelado, fallar no importa
   if (G.streak >= CFG.streak.levels[1]) {
     const [x, y] = hudBubblePos(), [wx, wy] = toWorld(x, y);
     popBubble(wx, wy, 9);
     Snd.streakLost();
     camEvent('lose');
   }
+  if (MB) { deflateMB(); }
   G.streak = 0; G.glotonDone = false;
+}
+
+// ---------- Burbuja de multiplicador que se puede reventar ----------
+let MB = null;
+function ensureMB(m) {
+  const C = CFG.multBubble;
+  if (!MB) MB = { x: W * rand(0.3, 0.7), y: safe.t + C.zoneTop, tx: W / 2, ty: safe.t + (C.zoneTop + C.zoneBottom) / 2, vx: 0, vy: 0, m, t: 0, pulseT: 0, retarget: 0, ph: rand(0, TAU) };
+  MB.m = m; MB.pulseT = 0;
+}
+function mbRadius() { return MB ? 8 + MB.m * 1.3 : 0; }
+function updateMB(dt) {
+  if (!MB) return;
+  const C = CFG.multBubble;
+  MB.t += dt; MB.pulseT += dt; MB.retarget -= dt;
+  if (MB.deflate != null) { MB.deflate += dt; if (MB.deflate > 0.35) MB = null; return; }
+  if (MB.retarget <= 0) { MB.retarget = C.wander * rand(0.7, 1.3); const r = mbRadius(); MB.tx = rand(r + 4, W - r - 4); MB.ty = safe.t + rand(C.zoneTop, C.zoneBottom); }
+  // sigue su objetivo como un resorte blandito: deriva suave
+  const w = TAU * 0.5, z = 0.9;
+  MB.vx += (w * w * (MB.tx - MB.x) - 2 * z * w * MB.vx) * dt; MB.vy += (w * w * (MB.ty - MB.y) - 2 * z * w * MB.vy) * dt;
+  MB.x += MB.vx * dt; MB.y += MB.vy * dt;
+}
+function deflateMB() { if (MB && MB.deflate == null) { MB.deflate = 0; Snd.deflate(); } }
+function tryPopMB(x0, y0, x1, y1) {
+  if (!MB || MB.deflate != null || MB.t < 0.25 || !(G.state === 'play' || G.state === 'finale')) return;
+  const r = mbRadius();
+  if (segDist(x0, y0, x1, y1, MB.x, MB.y) > r * CFG.multBubble.hitTol) return;
+  cashOut();
+}
+function cashOut() {
+  const m = MB.m + 1, x = MB.x, y = MB.y, r = mbRadius();
+  G.lockMult = m; G.lockT = CFG.multBubble.lockDur; G.bestCash = Math.max(G.bestCash || 0, m);
+  G.streak = 0; G.glotonDone = false; G.multT = 0;
+  MB = null;
+  // explosión multicolor
+  const cols = ['#ff4a8a', '#ffd400', '#4ae0ff', '#8aff5a', '#b06aff', '#ff8a3a'];
+  for (let i = 0; i < 36; i++) {
+    const a = i / 36 * TAU + rand(-0.1, 0.1), sp = rand(60, 130);
+    parts.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: rand(0.4, 0.8), col: cols[i % cols.length], s: Math.random() < 0.4 ? 2 : 1, stamp: false, g: 0.35 });
+  }
+  cols.forEach((c, k) => ring(x, y, r * (0.8 + k * 0.25), c, 0.22 + k * 0.05));
+  camEvent('cashout', x, y);
+  slowMo(0.4, 0.4);
+  showBanner('¡X' + m + '!', 'MULTIPLICADOR POR ' + CFG.multBubble.lockDur + ' SEG', '#ffffff', 1.4, 4);
+  Snd.cashout(m);
 }
 
 function addScore(n) { G.score += n; G.scoreT = 0; G.scoreAmp = clamp(0.12 + Math.log10(n + 1) * 0.12, 0.15, 0.6); }
 
 function addStreak(x, y) {
   const before = multiplier();
-  G.streak++; G.maxStreak = Math.max(G.maxStreak, G.streak); G.lastCut = G.rt;
+  G.lastCut = G.rt;
+  if (G.lockT > 0) return;   // racha muerta mientras dura el multiplicador cobrado
+  G.streak++; G.maxStreak = Math.max(G.maxStreak, G.streak);
   const m = multiplier();
-  if (m > before) { spawnBubble(x, y - 10, 'X' + m, true); G.multT = 0; }
+  if (m > before) { ensureMB(m); G.multT = 0; Snd.blub(); }
   if (!G.glotonDone && G.streak >= CFG.gloton.streak && G.state === 'play') { G.glotonDone = true; startGloton(x, y); }
 }
 
@@ -659,6 +728,7 @@ function trySegment(sx0, sy0, sx1, sy1, dt) {
   const len = Math.hypot(sx1 - sx0, sy1 - sy0);
   if (dt <= 0 || len / dt < CFG.swipe.minSpeed) return;
   const [x0, y0] = toWorld(sx0, sy0), [x1, y1] = toWorld(sx1, sy1);
+  tryPopMB(x0, y0, x1, y1);
   const t = now();
   for (let i = 0, n = fruits.length; i < n; i++) {
     const f = fruits[i];
@@ -854,6 +924,24 @@ function crackFruit(f, dx, dy) {
 function hazardHit(f, dx, dy) {
   f.alive = false;
   const playing = G.state === 'play' || G.state === 'finale';
+  if (f.def.hazard === 'bola') {
+    // ¡clac! la cuchara rebota: la bola sale despedida, chispas, resta puntos y corta la racha
+    const B = CFG.bola;
+    debris.push({ cv: f.cv, cx: f.cx, cy: f.cy, x: f.x, y: f.y, rot: f.rot, vrot: rand(8, 14) * (Math.random() < 0.5 ? -1 : 1), vx: f.vx * 0.3 + dx * B.knock, vy: Math.min(f.vy, 0) * 0.3 + dy * B.knock - 40, g: GACC });
+    sparkle(f.x, f.y, '#ffffff', 14, 120); sparkle(f.x, f.y, '#ffd060', 8, 90);
+    ring(f.x, f.y, f.R + 3, '#ff4a3a', 0.2);
+    flash(f.x, f.y, -dy, dx, f.R * 0.6, '#ff4a3a');
+    G.burnT = CFG.aji.burnDur * 0.6;
+    camEvent('bola', f.x, f.y, dx, dy);
+    Snd.clack();
+    if (playing) {
+      const lost = Math.min(G.score, B.penalty);
+      G.score -= lost; G.scoreT = 0; G.scoreAmp = 0.5;
+      popup(f.x, f.y - 12, '-' + B.penalty, CFG.colors.red, 2);
+      breakStreak();
+    }
+    return;
+  }
   if (f.def.hazard === 'aji') {
     juice(f.x, f.y, '#ff2a00', 24, 110, dx, dy);
     sparkle(f.x, f.y, '#ffb000', 16, 80);
@@ -1091,6 +1179,17 @@ const Snd = {
     this.tone(170 - size * 90 + rand(-12, 12), 0.13, 'sine', 0.38, 50);
     this.tone(rand(550, 750) * (1.5 - size * 0.6), 0.05, 'triangle', 0.1, 280, 0.015);
   },
+  clack() { // bola de billar
+    this.tone(2400, 0.03, 'square', 0.25, 1800); this.hiss(0.04, 0.35, 5000, 3000, 'bandpass', 3);
+    this.tone(320, 0.18, 'triangle', 0.22, 160, 0.02); this.tone(110, 0.3, 'sawtooth', 0.12, 55, 0.04);
+  },
+  cashout(m) {
+    const base = 523;
+    [1, 1.25, 1.5, 2, 2.5, 3].forEach((k, i) => { this.tone(base * k, 0.14, 'square', 0.12, 0, i * 0.05); this.tone(base * k * 2, 0.1, 'triangle', 0.08, 0, i * 0.05 + 0.02); });
+    this.hiss(0.5, 0.15, 3000, 9000, 'bandpass', 0.6);
+    this.tone(160, 0.3, 'sine', 0.35, 60);
+  },
+  deflate() { this.tone(500, 0.35, 'sine', 0.16, 140); },
   recut(n) { this.tone(880 * Math.pow(1.12, Math.min(n, 8)), 0.06, 'triangle', 0.14, 0, 0.02); },
   picadito(perf) {
     [659, 784, 988, 1319].forEach((f, k) => this.tone(f, 0.1, 'square', 0.12, 0, k * 0.06));
@@ -1175,6 +1274,8 @@ function update(rdt) {
   updateCamera(rdt);   // la cámara siempre en tiempo real: responde aunque haya cámara lenta
   if (G.burnT > 0) G.burnT -= rdt;
   if (G.eggT > 0) G.eggT -= rdt;
+  if (G.lockT > 0) { G.lockT -= rdt * S.ts; if (G.lockT <= 0) { G.lockT = 0; G.streak = 0; G.multT = 0; Snd.streakLost(); } }
+  updateMB(rdt);
   G.scoreT += rdt; G.multT += rdt; G.secT += rdt;
   G.disp += (G.score - G.disp) * Math.min(1, rdt * 14);
   if (Math.abs(G.score - G.disp) < 0.5) G.disp = G.score;
@@ -1288,7 +1389,7 @@ const glowCache = {};
 function glowSprite(kind) {
   if (glowCache[kind]) return glowCache[kind];
   const def = DEFS[kind], c = mk(64, 64), g = c.getContext('2d');
-  const col = def.hazard === 'aji' ? [255, 60, 30] : def.hazard === 'huevo' ? [150, 230, 60] : rgb(def.skin[3]);
+  const col = def.hazard === 'bola' ? [255, 55, 55] : def.hazard === 'aji' ? [255, 60, 30] : def.hazard === 'huevo' ? [150, 230, 60] : rgb(def.skin[3]);
   const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
   gr.addColorStop(0, `rgba(${col},0.9)`); gr.addColorStop(0.35, `rgba(${col},0.45)`); gr.addColorStop(1, `rgba(${col},0)`);
   g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
@@ -1317,7 +1418,7 @@ function drawWorld(g) {
     const hb = 1 + beat * CFG.heartbeat.scale;
     // brillo exterior (detrás) para separarla del fondo
     g.imageSmoothingEnabled = true;
-    let gs = f.R * FG.outer * pulse; g.globalAlpha = Math.min(1, FG.outerAlpha * (1 + beat * 0.6)); g.drawImage(gl, f.x - gs / 2, f.y - gs / 2, gs, gs);
+    let gs = f.R * FG.outer * pulse; g.globalAlpha = Math.min(1, FG.outerAlpha * (f.def.hazard ? 1.6 : 1) * (1 + beat * 0.6)); g.drawImage(gl, f.x - gs / 2, f.y - gs / 2, gs, gs);
     g.imageSmoothingEnabled = false; g.globalAlpha = 1;
     drawSprite(g, f.cv, f.cx, f.cy, f.x, f.y, f.rot, (1 + sq) * hb, (1 - sq) * hb);
     // brillo desde adentro
@@ -1342,6 +1443,22 @@ function drawWorld(g) {
   }
   g.globalAlpha = 1;
   const bs = CFG.fx.bubbleSpring;
+  if (MB) {
+    // burbuja del multiplicador: translúcida, tiembla, crece con el multiplicador y late al subir
+    const C = CFG.multBubble, r = mbRadius(), BSp = CFG.fx.bubbleSpring;
+    let s = springStep(MB.t, BSp.f, BSp.z) * (1 + 0.35 * (1 - springStep(MB.pulseT, 4, 0.3)));
+    if (MB.deflate != null) s *= Math.max(0, 1 - MB.deflate / 0.35);
+    const spr = bubbleSprite(Math.round(r), 'X' + MB.m, 1), wob = Math.sin(MB.t * 7 + MB.ph) * 0.07;
+    const w = spr.width * s * (1 + wob), h = spr.height * s * (1 - wob);
+    g.globalAlpha = MB.deflate != null ? 0.4 : C.alpha;
+    // brillo arcoíris suave alrededor: invita a reventarla
+    const hue = (G.rt * 120) % 360;
+    g.fillStyle = `hsl(${hue},100%,70%)`; g.globalAlpha *= 0.6;
+    ringPix(g, MB.x, MB.y, r * s + 2 + Math.sin(G.rt * 6), g.fillStyle);
+    g.globalAlpha = MB.deflate != null ? 0.4 : C.alpha;
+    if (w > 0.5) g.drawImage(spr, MB.x - w / 2, MB.y - h / 2, w, h);
+    g.globalAlpha = 1;
+  }
   for (const b of bubbles) {
     // aparece con resorte, tiembla, y justo antes de explotar se infla un poco
     let s = springStep(b.t, bs.f, bs.z);
@@ -1477,11 +1594,17 @@ function drawHud(g) {
   const tTxt = Math.floor(tl / 60) + ':' + String(tl % 60).padStart(2, '0');
   const tBump = 1 + (last ? 0.45 : low ? 0.22 : 0.08) * (1 - springStep(G.secT, ts.f, ts.z));
   drawText(g, tTxt, W / 2, t, 3, low ? C.red : C.gold, 'center', C.shadow, tBump);
-  if (G.streak >= 2) drawText(g, 'RACHA ' + G.streak, W / 2, t + 19, 1, G.streak >= 30 ? C.gold : '#ff9ad8', 'center');
+  if (G.lockT > 0) {
+    // multiplicador cobrado: barra que se vacía
+    const bw = 50, k = G.lockT / CFG.multBubble.lockDur, hue = (G.rt * 200) % 360;
+    drawText(g, 'X' + G.lockMult + ' CONGELADO', W / 2, t + 19, 1, '#ffffff', 'center');
+    g.fillStyle = '#2a2040'; g.fillRect(Math.round(W / 2 - bw / 2), t + 27, bw, 3);
+    g.fillStyle = `hsl(${hue},100%,65%)`; g.fillRect(Math.round(W / 2 - bw / 2), t + 27, Math.round(bw * k), 3);
+  } else if (G.streak >= 2) drawText(g, 'RACHA ' + G.streak, W / 2, t + 19, 1, G.streak >= 30 ? C.gold : '#ff9ad8', 'center');
   if (G.glotonT > 0) {
-    const bw = 50, k = G.glotonT / CFG.gloton.dur;
-    g.fillStyle = '#3a2a10'; g.fillRect(Math.round(W / 2 - bw / 2), t + 27, bw, 3);
-    g.fillStyle = C.gold; g.fillRect(Math.round(W / 2 - bw / 2), t + 27, Math.round(bw * k), 3);
+    const bw = 50, k = G.glotonT / CFG.gloton.dur, gy = G.lockT > 0 ? 5 : 0;
+    g.fillStyle = '#3a2a10'; g.fillRect(Math.round(W / 2 - bw / 2), t + 27 + gy, bw, 3);
+    g.fillStyle = C.gold; g.fillRect(Math.round(W / 2 - bw / 2), t + 27 + gy, Math.round(bw * k), 3);
   }
   iconBtns(g, true);
 }
@@ -1516,7 +1639,7 @@ function drawTitle(g) {
     x += textW(ch, sc) + sc;
   }
   drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, y + sc * 5 + 10, 1, '#ffffff', 'center');
-  ['DESLIZA EL DEDO PARA CORTAR', 'POR EL CENTRO = CORTE PERFECTO', 'RE-CORTA LOS PEDAZOS = PICADITO', 'VARIAS DE UN TRAZO = COMBO', 'OJO CON EL AJI Y EL HUEVO']
+  ['DESLIZA EL DEDO PARA CORTAR', 'POR EL CENTRO = CORTE PERFECTO', 'RE-CORTA LOS PEDAZOS = PICADITO', 'REVENTA LA BURBUJA X = MULTI +1', 'OJO CON LA BOLA 8: RESTA']
     .forEach((s, i) => drawText(g, s, W / 2, H * 0.58 + i * 10, 1, C.dim, 'center'));
   g.globalAlpha = 0.55 + 0.45 * Math.sin(G.rt * TAU * 0.8);
   drawText(g, 'TOCA PARA JUGAR', W / 2, H * 0.78, 2, '#ffffff', 'center');
@@ -1558,7 +1681,8 @@ function drawResults(g) {
   drawText(g, 'RACHA MAX ' + G.maxStreak + '   FRUTAS ' + G.fruitsCut, W / 2, y, 1, '#ffffff', 'center');
   y += 9;
   if (G.bestMulti >= 2) { drawText(g, 'MEJOR COMBO X' + G.bestMulti, W / 2, y, 1, '#ff9ad8', 'center'); y += 9; }
-  if (G.bestPicadito >= 3) drawText(g, 'MEJOR PICADITO ' + G.bestPicadito + ' CORTES', W / 2, y, 1, '#9af0ff', 'center');
+  if (G.bestPicadito >= 3) { drawText(g, 'MEJOR PICADITO ' + G.bestPicadito + ' CORTES', W / 2, y, 1, '#9af0ff', 'center'); y += 9; }
+  if (G.bestCash >= 3) drawText(g, 'MEJOR BURBUJA X' + G.bestCash, W / 2, y, 1, '#ffd400', 'center');
   const by = Math.min(H - safe.b - 24, y + 14), bw = Math.floor((W - 16) / 3) - 3;
   if (G.resultsT > 0.6) {
     button(g, 6, by, bw, 18, 'OTRA', startGame, C.gold, 2);
@@ -1602,7 +1726,7 @@ function frame(ts) {
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 resize();
-window.__cz = { get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
+window.__cz = { get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
 requestAnimationFrame(frame);
 })();
 </script>
