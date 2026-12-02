@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '2.1';
+const VERSION = '2.2';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -69,6 +69,10 @@ const CFG = {
   aji: { timePenalty: 5, burnDur: 1.0 },
   huevo: { dur: 1.8, fade: 0.6, alpha: 0.6, blobs: 6, spring: { f: 4.5, z: 0.45 } },   // mancha del huevo: corta, translúcida
   pieces: { drift: [18, 38], pop: [15, 35], spin: [2, 6] },
+  // MODO MUTANTE (laboratorio): todo flota sin gravedad; cortar = dividirse en 2 cosas nuevas o explotar.
+  // split = chance de dividirse según cuántas cosas quedan en pantalla [≤2, 3, 4, 5+] → se mantiene entre 4 y 6.
+  // decay = cuánto baja esa chance por cada generación (llegar lejos cuesta cada vez más)
+  mutante: { split: [0.88, 0.7, 0.45, 0.15], decay: 0.012, minFactor: 0.55, easter: 0.04, size: 9, scale: 1.7 },
   // MODO 3 VIDAS: sin reloj; se cae una fruta entera = perdés una vida. La dificultad sube con el tiempo jugado.
   vidas: { lives: 3, rampTime: 90 },
   // Oleadas diseñadas (fila, arco, lluvia, cruce, sandía gigante) mezcladas con las al azar
@@ -167,7 +171,7 @@ const DEFS = {
 };
 
 const NAMES = ['', '', '¡DOBLE!', '¡TRIPLE!', '¡BANQUETE!'];
-const MODE_NAMES = { classic: 'CLASICO', relax: 'RELAX', vidas: '3 VIDAS', daily: 'DIARIO' };
+const MODE_NAMES = { classic: 'CLASICO', relax: 'RELAX', vidas: '3 VIDAS', daily: 'DIARIO', mutante: 'MUTANTE' };
 const LS_BEST = 'cucharazo.best', LS_MUTE = 'cucharazo.muted', LS_FX = 'cucharazo.reduceFx';
 
 // =====================================================================
@@ -266,9 +270,11 @@ const TIPS = {
   vidas:    ['MODO 3 VIDAS', 'SI SE CAE UNA FRUTA, PERDES UNA'],
   daily:    ['DESAFIO DIARIO', 'LAS MISMAS FRUTAS PARA TODOS HOY'],
   relax:    ['MODO RELAX', 'CORTA LOS PEDACITOS UNA Y OTRA VEZ'],
+  mutante:  ['LABORATORIO MUTANTE', 'CORTA Y DESCUBRI QUE APARECE'],
 };
 function defaultProfile() {
-  return { v: 1, xp: 0, level: 1, games: { classic: 0, relax: 0, vidas: 0, daily: 0 }, best: { vidas: 0 },
+  return { v: 1, xp: 0, level: 1, games: { classic: 0, relax: 0, vidas: 0, daily: 0, mutante: 0 }, best: { vidas: 0, mutante: 0 },
+    ach: {}, history: [], settings: { vol: 0.8, tips: true },
     totals: { fruits: 0, trozos: 0, perfect: 0, picadito: 0, golden: 0, cash: 0, time: 0 }, bestCombo: 0, bestStreak: 0,
     seen: {}, equip: { spoon: 'acero', trail: 'clasica', bg: 'cocina' }, missions: [], daily: { last: '', streak: 0, bestStreak: 0, scores: {} } };
 }
@@ -287,6 +293,37 @@ function loadProfile() {
   return p;
 }
 const PROF = loadProfile();
+if (!Array.isArray(PROF.history)) PROF.history = [];
+if (!PROF.ach || typeof PROF.ach !== 'object') PROF.ach = {};
+// Rangos: le dan un título a tu nivel
+const RANKS = [[1, 'APRENDIZ'], [3, 'AYUDANTE'], [5, 'COCINERO'], [8, 'SOUS CHEF'], [11, 'CHEF'], [14, 'MAESTRO'], [18, 'LEYENDA']];
+function rankOf(l) { let r = RANKS[0][1]; for (const [lv, n] of RANKS) if (l >= lv) r = n; return r; }
+const totalGames = () => Object.values(PROF.games).reduce((a, b) => a + (b || 0), 0);
+// Logros: medallas permanentes. secret = no se muestra el nombre hasta conseguirlo
+const ACHS = [
+  { id: 'primera',  name: 'PRIMER CORTE',    desc: 'JUGA TU PRIMERA PARTIDA',          ok: () => true },
+  { id: 'doble',    name: 'DE A DOS',        desc: 'HACE UN COMBO DOBLE',              ok: () => G.bestMulti >= 2 },
+  { id: 'banquete', name: 'BANQUETERO',      desc: 'COMBO DE 4 FRUTAS O MAS',          ok: () => G.bestMulti >= 4 },
+  { id: 'cirujano', name: 'CIRUJANO',        desc: '10 PERFECTOS EN UNA PARTIDA',      ok: () => G.perfects >= 10 },
+  { id: 'picperf',  name: 'PICADO FINO',     desc: 'UN PICADITO TODO PERFECTO',        ok: () => G.picPerf >= 1 },
+  { id: 'racha50',  name: 'IMPARABLE',       desc: 'LLEGA A RACHA 50',                 ok: () => G.maxStreak >= 50 },
+  { id: 'burbuja',  name: 'BURBUJERO',       desc: 'REVENTA LA BURBUJA EN X5',         ok: () => (G.bestCash || 0) >= 6 },
+  { id: 'dorado',   name: 'TOQUE DORADO',    desc: '3 MANGOS DORADOS EN UNA PARTIDA',  ok: () => G.goldens >= 3 },
+  { id: 'gloton',   name: 'GLOTON',          desc: 'ACTIVA EL MODO GLOTON',            ok: () => G.glotonCount >= 1 },
+  { id: 'mil',      name: 'MIL',             desc: '1000 PUNTOS EN CLASICO',           ok: () => G.mode === 'classic' && G.score >= 1000 },
+  { id: 'cincomil', name: 'CINCO MIL',       desc: '5000 PUNTOS EN CLASICO',           ok: () => G.mode === 'classic' && G.score >= 5000 },
+  { id: 'limpio',   name: 'MANOS LIMPIAS',   desc: '1000 PUNTOS SIN TOCAR LA BOLA 8',  ok: () => (G.mode === 'classic' || G.mode === 'daily') && !G.bolaHit && G.score >= 1000 },
+  { id: 'sobrev',   name: 'SOBREVIVIENTE',   desc: '50 FRUTAS EN 3 VIDAS',             ok: () => G.mode === 'vidas' && G.fruitsCut >= 50 },
+  { id: 'invicto',  name: 'INVICTO',         desc: '100 FRUTAS EN 3 VIDAS',            ok: () => G.mode === 'vidas' && G.fruitsCut >= 100 },
+  { id: 'constante',name: 'CONSTANTE',       desc: '3 DIAS SEGUIDOS DE DIARIO',        ok: () => PROF.daily.streak >= 3 },
+  { id: 'fiel',     name: 'FIEL',            desc: '7 DIAS SEGUIDOS DE DIARIO',        ok: () => PROF.daily.streak >= 7 },
+  { id: 'zen',      name: 'ZEN',             desc: '300 TROZOS EN UNA PARTIDA RELAX',  ok: () => G.mode === 'relax' && G.trozos >= 300 },
+  { id: 'mutante',  name: 'MUTANTE',         desc: 'LLEGA A LA GENERACION 10',         ok: () => G.mode === 'mutante' && G.mutGen >= 10 },
+  { id: 'loco',     name: 'CIENTIFICO LOCO', desc: 'LLEGA A LA GENERACION 25',         ok: () => G.mode === 'mutante' && G.mutGen >= 25 },
+  { id: 'secreto',  name: 'BURBUJA MUTANTE', desc: 'ENCONTRASTE EL SECRETO DEL LAB',   ok: () => G.mutEaster, secret: true },
+  { id: 'colec',    name: 'COLECCIONISTA',   desc: 'LLEGA A NIVEL 10',                 ok: () => PROF.level >= 10 },
+  { id: 'veterano', name: 'VETERANO',        desc: 'JUGA 50 PARTIDAS',                 ok: () => totalGames() >= 50 },
+];
 function saveProfile() { lsSet(LS_PROF, JSON.stringify(PROF)); }
 const xpNeed = lvl => 100 + 60 * (lvl - 1);
 function unlocksAt(l) {
@@ -467,6 +504,38 @@ function applyTrail() {
 function trailCol() { const t = TRAILS[PROF.equip.trail]; return t && t.rainbow ? `hsl(${(performance.now() * 0.4) % 360},100%,72%)` : CFG.colors.trail; }
 applyTrail();
 
+// Criaturas del modo MUTANTE: pixel art 9x9 con contorno automático
+const MUTS = {
+  corazon:  { col: '#ff3a5a', pal: { '#': '#ff3a5a', w: '#ffd0dc' }, rows: ['.##...##.', '#w##.####', '#w#######', '#########', '.#######.', '..#####..', '...###...', '....#....'] },
+  estrella: { col: '#ffd400', pal: { '#': '#ffd400', w: '#fff6b0' }, rows: ['....#....', '...#w#...', '...###...', '#########', '.##w####.', '..#####..', '..##.##..', '.##...##.'] },
+  gema:     { col: '#4ae0ff', pal: { '#': '#2ab8e8', w: '#d8fbff', o: '#1a7ab8' }, rows: ['..#####..', '.#w###oo.', '#w####ooo', '#########', '.#####oo.', '..####o..', '...##o...', '....#....'] },
+  luna:     { col: '#f4f0c8', pal: { '#': '#f4f0c8', o: '#c8c098' }, rows: ['...####..', '..###....', '.##o.....', '.###.....', '.###.....', '.##o.....', '..###....', '...####..'] },
+  hongo:    { col: '#ff4a3a', pal: { '#': '#e8302a', w: '#ffffff', o: '#f2e8d0' }, rows: ['..#####..', '.#w##w##.', '#########', '#w###w###', '...ooo...', '...ooo...', '..ooooo..'] },
+  rayo:     { col: '#ffe14a', pal: { '#': '#ffe14a', w: '#ffffff' }, rows: ['.....##..', '....#w...', '...##....', '..######.', '....##...', '...##....', '..##.....', '.#.......'] },
+  gota:     { col: '#3a8aff', pal: { '#': '#3a8aff', w: '#c8e4ff' }, rows: ['....#....', '...###...', '..#####..', '.##w####.', '.#w#####.', '.#######.', '..#####..', '...###...'] },
+  planeta:  { col: '#b06aff', pal: { '#': '#9a50f0', w: '#e0c8ff', o: '#ffb050' }, rows: ['...###...', '.#w#####.', '##w######', 'ooooooooo', '#########', '.#######.', '...###...'] },
+  fantasma: { col: '#e8e8ff', pal: { '#': '#e8e8ff', k: '#1a1430' }, rows: ['..#####..', '.#######.', '##k##k###', '##k##k###', '#########', '#########', '#.##.##.#'] },
+};
+const MUT_KEYS = Object.keys(MUTS);
+function makeIcon(def) {
+  const rows = def.rows, w = rows[0].length + 2, h = rows.length + 2, c = mk(w, h), g = c.getContext('2d');
+  const on = (x, y) => y >= 0 && y < rows.length && x >= 0 && x < rows[0].length && rows[y][x] !== '.';
+  g.fillStyle = '#120c18';
+  for (let y = -1; y <= rows.length; y++) for (let x = -1; x <= rows[0].length; x++)
+    if (!on(x, y) && (on(x + 1, y) || on(x - 1, y) || on(x, y + 1) || on(x, y - 1))) g.fillRect(x + 1, y + 1, 1, 1);
+  rows.forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== '.') { g.fillStyle = def.pal[ch] || def.col; g.fillRect(x + 1, y + 1, 1, 1); } }));
+  return c;
+}
+for (const k of MUT_KEYS) MUTS[k].cv = makeIcon(MUTS[k]);
+const colorGlowCache = {};
+function colorGlow(col) {
+  if (colorGlowCache[col]) return colorGlowCache[col];
+  const c = mk(64, 64), g = c.getContext('2d'), v = rgb(col), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, `rgba(${v},0.85)`); gr.addColorStop(0.35, `rgba(${v},0.4)`); gr.addColorStop(1, `rgba(${v},0)`);
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return (colorGlowCache[col] = c);
+}
+
 const bubbleCache = new Map();
 function bubbleSprite(r, text, sc) {
   const key = r + '|' + text + '|' + sc;
@@ -511,6 +580,8 @@ const S = {
 // Cámara: zoom, centro y empujón, cada uno con su resorte
 const CAM = { zt: 1, z: new Spring(1), cx: new Spring(90), cy: new Spring(195), kx: new Spring(0), ky: new Spring(0), holds: [] };
 const fruits = [], debris = [], parts = [], drips = [], licks = [], flashes = [], bubbles = [], popups = [], rings = [];
+const muts = [];
+let trans = null;   // transición entre pantallas
 let trail = [], stroke = null, strokeId = 0, eggCv = null, banner = null, btns = [], pressed = null;
 
 // =====================================================================
@@ -840,7 +911,9 @@ function spawnWave() {
 function resetRound() {
   fruits.length = debris.length = parts.length = drips.length = licks.length = flashes.length = bubbles.length = popups.length = rings.length = 0;
   pctx.clearRect(0, 0, W, H);
-  Object.assign(G, { src: { cortes: 0, combos: 0, picaditos: 0, bola: 0 }, perfects: 0, picaditos: 0, goldens: 0, cashes: 0, bolaHit: false,
+  muts.length = 0;
+  Object.assign(G, { mutGen: 0, mutSplits: 0, mutCuts: 0, mutMax: 0, mutEaster: false, lastGenAnn: 0, glotonCount: 0, picPerf: 0, countdown: 0, lastCount: 0,
+    src: { cortes: 0, combos: 0, picaditos: 0, bola: 0 }, perfects: 0, picaditos: 0, goldens: 0, cashes: 0, bolaHit: false,
     lives: CFG.vidas.lives, lifeT: 9, elapsed: 0, queue: [], runMissions: [], pendingXp: 0, playTime: 0, res: null, resShown: false,
     score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, trozos: 0, trozosT: 9, bestMulti: 0, bestPicadito: 0, bestCash: 0, lockT: 0, lockMult: 1, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
   S.hitstop = S.slowT = 0; CAM.holds.length = 0; MB = null;
@@ -853,7 +926,7 @@ function startGame() {
   // en el diario, las frutas salen de un azar con la semilla del día: iguales para todos
   RNG = G.mode === 'daily' ? mulberry32(parseInt(dateKey().replace(/-/g, ''), 10)) : Math.random;
   G.state = 'play';
-  const B = { relax: ['RELAX', 'SIN APURO, SIN BOMBAS', '#9af0ff'], vidas: ['3 VIDAS', 'QUE NO SE TE CAIGA NINGUNA', '#ff7a9a'],
+  const B = { mutante: ['MUTANTE', 'LABORATORIO EXPERIMENTAL', '#b06aff'], relax: ['RELAX', 'SIN APURO, SIN BOMBAS', '#9af0ff'], vidas: ['3 VIDAS', 'QUE NO SE TE CAIGA NINGUNA', '#ff7a9a'],
     daily: ['DESAFIO ' + dateLabel(), 'LAS MISMAS FRUTAS PARA TODOS', '#5dffb0'], classic: ['¡A CORTAR!', '', CFG.colors.gold] }[G.mode];
   showBanner(B[0], B[1], B[2], 1.3);
   Snd.start();
@@ -861,7 +934,16 @@ function startGame() {
   if (G.mode === 'relax') tip('relax');
   if (G.mode === 'vidas') tip('vidas');
   if (G.mode === 'daily') { tip('daily'); missionEvent('daily'); }
+  // cuenta regresiva 3-2-1 en los modos con presión
+  if (G.mode === 'classic' || G.mode === 'daily' || G.mode === 'vidas') G.countdown = 2.1;
+  if (G.mode === 'mutante') {
+    const kinds = ['naranja', 'manzana', 'sandia', 'kiwi', 'frutilla', 'banana', 'coco'];
+    muts.push({ sp: 'fruta', kind: kinds[Math.floor(Math.random() * kinds.length)], x: W / 2, y: H + 12, vx: 0, vy: -H * 1.1, gen: 0, t: 0, born: now(), ph: 0, R: 11, home: true });
+    tip('mutante');
+  }
 }
+// transición con bloques pixelados: tapa, cambia de pantalla, destapa
+function go(fn) { if (trans) return; trans = { t: 0, fn, fired: false }; Snd.ui(); }
 function goTitle() {
   resetRound(); RNG = Math.random; banner = null;
   G.mode = 'classic'; GACC = H * CFG.gravity; G.state = 'title'; G.spawnT = 0.5;
@@ -869,8 +951,101 @@ function goTitle() {
 }
 function bestForMode() {
   if (G.mode === 'vidas') return PROF.best.vidas;
+  if (G.mode === 'mutante') return PROF.best.mutante;
   if (G.mode === 'daily') return PROF.daily.scores[dateKey()] || 0;
   return G.best;
+}
+
+// ---------------------------------------------------------------- MUTANTE
+function mutColor(m) { return m.sp === 'fruta' ? DEFS[m.kind].juice : m.sp === 'burbuja' ? CFG.colors.bubble : MUTS[m.sp].col; }
+function updateMutants(dt) {
+  const top = safe.t + 34, bot = H - safe.b - 8;
+  for (const m of muts) {
+    m.t += dt;
+    if (m.home) {   // la primera fruta sube y frena en el centro
+      m.vy += (H * 0.48 - m.y) * 9 * dt; m.vx += (W / 2 - m.x) * 9 * dt;
+      const d = Math.pow(0.12, dt); m.vx *= d; m.vy *= d;
+      if (m.t > 1.6) m.home = false;
+    } else {
+      const d = Math.pow(0.45, dt); m.vx *= d; m.vy *= d;
+      m.vx += Math.sin(m.t * 0.7 + m.ph) * 7 * dt; m.vy += Math.cos(m.t * 0.6 + m.ph) * 7 * dt;
+    }
+    for (const o of muts) if (o !== m) {   // se separan suave entre ellas
+      const dx = m.x - o.x, dy = m.y - o.y, d = Math.hypot(dx, dy) || 1, min = m.R + o.R + 6;
+      if (d < min) { const f = (min - d) * 30 * dt; m.vx += dx / d * f; m.vy += dy / d * f; }
+    }
+    m.x += m.vx * dt; m.y += m.vy * dt;
+    if (m.x < m.R + 4) { m.x = m.R + 4; m.vx = Math.abs(m.vx) * 0.6; }
+    if (m.x > W - m.R - 4) { m.x = W - m.R - 4; m.vx = -Math.abs(m.vx) * 0.6; }
+    if (!m.home) {
+      if (m.y < top + m.R) { m.y = top + m.R; m.vy = Math.abs(m.vy) * 0.6; }
+      if (m.y > bot - m.R) { m.y = bot - m.R; m.vy = -Math.abs(m.vy) * 0.6; }
+    }
+  }
+  G.mutMax = Math.max(G.mutMax, muts.length);
+}
+function tryCutMutants(x0, y0, x1, y1) {
+  const t = now(), L = Math.hypot(x1 - x0, y1 - y0) || 1, dx = (x1 - x0) / L, dy = (y1 - y0) / L;
+  for (const m of muts.slice()) {
+    if (t - m.born < 0.25 || m.home && m.t < 0.5) continue;
+    if (segDist(x0, y0, x1, y1, m.x, m.y + Math.sin(m.t * 2 + m.ph) * 2) <= m.R + 2) mutCut(m, dx, dy);
+  }
+}
+function mutCut(m, dx, dy) {
+  const i = muts.indexOf(m); if (i < 0) return;
+  muts.splice(i, 1);
+  const MU = CFG.mutante, c = muts.length, col = mutColor(m);
+  // cuantas más cosas en pantalla, más chance de que explote: se mantiene entre 4 y 6
+  const base = c <= 2 ? MU.split[0] : c === 3 ? MU.split[1] : c === 4 ? MU.split[2] : MU.split[3];
+  const pSplit = m.gen === 0 ? 1 : base * Math.max(MU.minFactor, 1 - m.gen * MU.decay);
+  flash(m.x, m.y, dx, dy, m.R, col);
+  juice(m.x, m.y, col, 12, 70, dx, dy);
+  splat(m.x, m.y, col, 4, dx, dy);
+  G.mutCuts++;
+  if (R() < pSplit) {
+    G.mutSplits++;
+    const nx = -dy, ny = dx, gen = m.gen + 1;
+    G.mutGen = Math.max(G.mutGen, gen);
+    for (const sgn of [1, -1]) {
+      let sp;
+      if (G.mutSplits > 2 && R() < MU.easter) sp = 'burbuja';
+      else { do sp = MUT_KEYS[Math.floor(R() * MUT_KEYS.length)]; while (sp === m.sp); }
+      if (sp === 'burbuja' && !G.mutEaster) { G.mutEaster = true; toast('¡SECRETO!', 'UNA BURBUJA MUTANTE', CFG.colors.bubble); }
+      const sp2 = rr(40, 60);
+      muts.push({ sp, x: m.x + nx * sgn * 6, y: m.y + ny * sgn * 6, vx: nx * sgn * sp2 + dx * 15, vy: ny * sgn * sp2 + dy * 15, gen, t: 0, born: now(), ph: rand(0, TAU), R: MU.size });
+    }
+    popup(m.x, m.y - 14, 'GEN ' + gen, '#ffffff', 1);
+    camEvent('relaxCut', m.x, m.y, dx, dy);
+    Snd.relaxCut(Math.min(gen, 7), 0.4);
+    if (gen % 5 === 0 && gen > G.lastGenAnn) { G.lastGenAnn = gen; showBanner('¡GENERACION ' + gen + '!', '', '#b06aff', 1.2, 3); Snd.mission(); }
+  } else {
+    for (const cc of [col, '#ffffff', '#ffd400']) sparkle(m.x, m.y, cc, 14, 110);
+    ring(m.x, m.y, m.R + 4, col, 0.25); ring(m.x, m.y, m.R + 10, '#ffffff', 0.32);
+    popup(m.x, m.y - 12, '¡PUF!', CFG.colors.red, 1);
+    camEvent('lose', m.x, m.y, dx, dy);
+    Snd.puf();
+    if (!muts.length) endRound('¡SE EXTINGUIO!');
+  }
+}
+function drawMutants(g) {
+  const sc = CFG.mutante.scale;
+  for (const m of muts) {
+    const bob = Math.sin(m.t * 2 + m.ph) * 2, pop = m.sp === 'fruta' ? 1 : springStep(m.t, 4, 0.4), col = mutColor(m);
+    const gs = m.R * 3.4 * (1 + 0.08 * Math.sin(G.rt * 4 + m.ph));
+    g.imageSmoothingEnabled = true; g.globalAlpha = 0.5; g.drawImage(colorGlow(col), m.x - gs / 2, m.y + bob - gs / 2, gs, gs); g.globalAlpha = 1; g.imageSmoothingEnabled = false;
+    if (m.sp === 'fruta') { const S2 = SPR[m.kind]; drawSprite(g, S2.cv, S2.cx, S2.cy, m.x, m.y + bob, Math.sin(m.t) * 0.2); continue; }
+    const cvs = m.sp === 'burbuja' ? bubbleSprite(8, '', 1) : MUTS[m.sp].cv, k = (m.sp === 'burbuja' ? 1 : sc) * pop;
+    drawSprite(g, cvs, cvs.width / 2, cvs.height / 2, m.x, m.y + bob, Math.sin(m.t * 1.3 + m.ph) * 0.15, k, k);
+  }
+}
+
+// ---------------------------------------------------------------- LOGROS
+function checkAchievements() {
+  for (const a of ACHS) {
+    if (PROF.ach[a.id]) continue;
+    let ok = false; try { ok = !!a.ok(); } catch (e) { ok = false; }
+    if (ok) { PROF.ach[a.id] = dateKey(); G.pendingXp += 50; toast('¡LOGRO: ' + a.name + '!', a.desc + '  +50 XP', CFG.colors.gold); Snd.mission(); }
+  }
 }
 
 // ---------------------------------------------------------------- 3 VIDAS
@@ -929,7 +1104,7 @@ function grantXp(amount) {
 const toasts = []; let toastCur = null;
 function toast(a, b, col) { if (toasts.length < 6) toasts.push({ a, b, col: col || '#ffffff', t: 0, life: 2.6 }); }
 function tip(key) {
-  if (PROF.seen[key] || !TIPS[key]) return;
+  if (PROF.seen[key] || !TIPS[key] || !PROF.settings.tips) return;
   PROF.seen[key] = 1; saveProfile();
   toast(TIPS[key][0], TIPS[key][1], '#9af0ff');
 }
@@ -1005,7 +1180,7 @@ function addStreak(x, y) {
 }
 
 function startGloton(x, y) {
-  G.glotonT = CFG.gloton.dur;
+  G.glotonT = CFG.gloton.dur; G.glotonCount++;
   tip('gloton');
   showBanner('MODO GLOTON', 'TODO VALE DOBLE', CFG.colors.gold, 1.6);
   camEvent('gloton', x, y);
@@ -1018,6 +1193,7 @@ function trySegment(sx0, sy0, sx1, sy1, dt) {
   const len = Math.hypot(sx1 - sx0, sy1 - sy0);
   if (dt <= 0 || len / dt < CFG.swipe.minSpeed) return;
   const [x0, y0] = toWorld(sx0, sy0), [x1, y1] = toWorld(sx1, sy1);
+  if (G.mode === 'mutante') { if (G.state === 'play') tryCutMutants(x0, y0, x1, y1); return; }
   tryPopMB(x0, y0, x1, y1);
   if (isRelax()) tryCutBubbles(x0, y0, x1, y1);
   const t = now();
@@ -1161,7 +1337,7 @@ function checkFamily(fam, x, y) {
   const Sp = CFG.split, perf = fam.perfect;
   const bonus = Math.round(Sp.picaditoEach * fam.cuts * (perf ? Sp.perfectMult : 1) * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1));
   addScore(bonus, 'picaditos');
-  G.picaditos++; missionEvent('picadito'); tip('picadito');
+  G.picaditos++; if (perf) G.picPerf++; missionEvent('picadito'); tip('picadito');
   spawnBubble(x, y - 8, '¡PICADITO!', true);
   popup(x, y + 6, '+' + bonus, CFG.colors.gold, 1);
   if (perf) popup(x, y + 14, 'TODO PERFECTO X' + Sp.perfectMult, '#ffffff', 1);
@@ -1361,8 +1537,13 @@ function showResults() {
   PROF.games[G.mode] = (PROF.games[G.mode] || 0) + 1;
   T.fruits += G.fruitsCut; T.trozos += G.trozos; T.perfect += G.perfects; T.picadito += G.picaditos; T.golden += G.goldens; T.cash += G.cashes; T.time += G.playTime;
   PROF.bestCombo = Math.max(PROF.bestCombo, G.bestMulti); PROF.bestStreak = Math.max(PROF.bestStreak, G.maxStreak);
+  if (G.mode === 'mutante' && G.mutGen > PROF.best.mutante) { PROF.best.mutante = G.mutGen; G.newBest = true; }
+  // historial (para el gráfico de estadísticas)
+  PROF.history.push({ m: G.mode, s: G.mode === 'relax' ? G.trozos : G.mode === 'mutante' ? G.mutGen : G.score, d: today });
+  while (PROF.history.length > 30) PROF.history.shift();
+  checkAchievements();
   // experiencia: la partida + las misiones cumplidas
-  let base = G.mode === 'relax' ? Math.min(150, Math.floor(G.trozos / 3)) : G.mode === 'vidas' ? Math.min(300, G.fruitsCut * 2 + Math.floor(G.score / 40)) : Math.min(300, Math.floor(G.score / 15));
+  let base = G.mode === 'mutante' ? Math.min(200, G.mutGen * 12 + G.mutSplits * 2) : G.mode === 'relax' ? Math.min(150, Math.floor(G.trozos / 3)) : G.mode === 'vidas' ? Math.min(300, G.fruitsCut * 2 + Math.floor(G.score / 40)) : Math.min(300, Math.floor(G.score / 15));
   if (G.mode === 'daily') base = Math.round(base * 1.5);
   base = Math.max(10, base);
   G.res = grantXp(base + G.pendingXp); G.res.base = base; G.res.mxp = G.pendingXp;
@@ -1376,7 +1557,8 @@ function showResults() {
   sg.fillStyle = '#120c18'; sg.fillRect(0, 0, W, H + 14);
   sg.drawImage(art, 0, 0);
   const tag = G.mode === 'daily' ? 'DIARIO ' + dateLabel() + ' - ' : G.mode === 'vidas' ? '3 VIDAS - ' : '';
-  sg.drawImage(textCanvas('CUCHARAZO - ' + tag + (isRelax() ? G.trozos + ' TROZOS' : G.score + ' PTS'), 1, '#ffd400', '#000'), 4, H + 4);
+  const val = G.mode === 'mutante' ? 'MUTANTE GEN ' + G.mutGen : isRelax() ? G.trozos + ' TROZOS' : G.score + ' PTS';
+  sg.drawImage(textCanvas('CUCHARAZO - ' + tag + val, 1, '#ffd400', '#000'), 4, H + 4);
   o.drawImage(small, 0, 0, out.width, out.height);
   if (out.toBlob) out.toBlob(b => { if (b) G.artFile = new File([b], 'cucharazo-obra.png', { type: 'image/png' }); }, 'image/png');
 }
@@ -1400,7 +1582,7 @@ function toggleFx() {
   if (S.reduced) { S.slowT = S.hitstop = 0; CAM.holds.length = 0; CAM.kx.v = CAM.ky.v = CAM.z.v = 0; }
   showBanner(S.reduced ? 'EFECTOS REDUCIDOS' : 'EFECTOS A FULL', '', '#ffffff', 1.1, 2); Snd.ui();
 }
-function toggleMute() { Snd.muted = !Snd.muted; lsSet(LS_MUTE, Snd.muted ? '1' : '0'); if (Snd.out) Snd.out.gain.value = Snd.muted ? 0 : 0.35; Snd.ui(); }
+function toggleMute() { Snd.muted = !Snd.muted; lsSet(LS_MUTE, Snd.muted ? '1' : '0'); Snd.setVol(); Snd.ui(); }
 
 // =====================================================================
 //  Entrada
@@ -1411,6 +1593,7 @@ function hitBtn(x, y) { for (let i = btns.length - 1; i >= 0; i--) { const b = b
 cv.addEventListener('pointerdown', e => {
   Snd.unlock();
   const [x, y] = toScreen(e);
+  if (trans) return;
   const b = hitBtn(x, y);
   if (b) { pressed = b; return; }
   if (stroke) return;
@@ -1467,7 +1650,7 @@ const Snd = {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       const ac = this.ac = new AC();
-      this.out = ac.createGain(); this.out.gain.value = this.muted ? 0 : 0.35;
+      this.out = ac.createGain(); this.out.gain.value = this.muted ? 0 : 0.35 * PROF.settings.vol;
       this.lp = ac.createBiquadFilter(); this.lp.type = 'lowpass'; this.lp.frequency.value = 18000;
       this.out.connect(this.lp); this.lp.connect(ac.destination);
       const n = ac.createBuffer(1, ac.sampleRate, ac.sampleRate), d = n.getChannelData(0);
@@ -1561,6 +1744,9 @@ const Snd = {
     this.tone(300 * k, 0.1, 'sine', 0.14, 900 * k, 0.05);
     this.hiss(0.18, 0.18, 420, 900, 'bandpass', 4);
   },
+  puf() { this.hiss(0.3, 0.3, 1800, 200, 'lowpass', 1); this.tone(240, 0.25, 'sine', 0.3, 60); this.tone(720, 0.12, 'triangle', 0.1, 1400, 0.02); },
+  go() { this.tone(784, 0.1, 'square', 0.14); this.tone(1568, 0.25, 'square', 0.12, 0, 0.08); },
+  setVol() { if (this.out) this.out.gain.value = this.muted ? 0 : 0.35 * PROF.settings.vol; },
   mission() { [784, 988, 1175, 1568].forEach((f, k) => this.tone(f, 0.12, 'square', 0.1, 0, k * 0.07)); },
   levelUp() { [523, 659, 784, 1047, 1319, 1568].forEach((f, k) => { this.tone(f, 0.16, 'square', 0.11, 0, k * 0.08); this.tone(f / 2, 0.2, 'triangle', 0.08, 0, k * 0.08); }); },
   lifeLost() { this.tone(330, 0.35, 'sawtooth', 0.16, 110); this.tone(165, 0.4, 'square', 0.1, 70, 0.05); },
@@ -1647,7 +1833,7 @@ function physics(dt) {
 
 function update(rdt) {
   G.rt += rdt;
-  const active = G.state === 'play' || G.state === 'finale' || G.state === 'title' || G.state === 'coleccion' || G.state === 'stats';
+  const active = ['play', 'finale', 'title', 'coleccion', 'stats', 'logros', 'ajustes'].includes(G.state);
   S.ts = active ? updateTimeScale(rdt) : 1;
   const wdt = rdt * S.ts;
   Snd.setSlow(S.ts);
@@ -1663,7 +1849,9 @@ function update(rdt) {
   if (banner) { banner.t += rdt; if (banner.t >= banner.life) banner = null; }
   if (!toastCur && toasts.length) toastCur = toasts.shift();
   if (toastCur) { toastCur.t += rdt; if (toastCur.t >= toastCur.life) toastCur = null; }
-  G.lifeT += rdt; G.screenT = (G.screenT || 0) + rdt;
+  G.lifeT += rdt; G.screenT = (G.screenT || 0) + rdt; G.countT = (G.countT || 0) + rdt;
+  if (trans) { trans.t += rdt; if (!trans.fired && trans.t >= 0.2) { trans.fired = true; trans.fn(); G.screenT = 0; } if (trans.t >= 0.42) trans = null; }
+  if (G.state === 'finale' && G.mode === 'mutante') updateMutants(rdt * 0.5);
   if (G.state === 'play' || G.state === 'finale') G.playTime += rdt;
   for (let i = flashes.length - 1; i >= 0; i--) { flashes[i].t += rdt; if (flashes[i].t >= flashes[i].life) flashes.splice(i, 1); }
   if (stroke) {
@@ -1675,12 +1863,19 @@ function update(rdt) {
   while (trail.length && tNow - trail[0].t > CFG.swipe.trailLife) trail.shift();
 
   switch (G.state) {
-    case 'coleccion': case 'stats':
+    case 'coleccion': case 'stats': case 'logros': case 'ajustes':
     case 'title':
       G.spawnT -= wdt;
       if (G.spawnT <= 0) { G.spawnT = CFG.spawn.titleGap; const k = pickKind(); spawnFruit(k === 'uva' ? 'naranja' : k); }
       break;
     case 'play': {
+      if (G.countdown > 0) {   // 3-2-1: el juego espera
+        G.countdown -= rdt;
+        const step = Math.ceil(G.countdown / 0.7);
+        if (step !== G.lastCount) { G.lastCount = step; G.countT = 0; if (step > 0) Snd.tick(false); else { Snd.go(); showBanner('¡YA!', '', '#ffffff', 0.6, 4); } }
+        break;
+      }
+      if (G.mode === 'mutante') { updateMutants(wdt); break; }
       if (isRelax()) {
         G.spawnT -= wdt;
         if (G.spawnT <= 0) { G.spawnT = rand(CFG.relax.gap[0], CFG.relax.gap[1]); spawnWave(); }
@@ -1718,7 +1913,8 @@ function update(rdt) {
       if (G.res && !G.resShown && G.resultsT > 1.3) {
         G.resShown = true;
         for (const u of G.res.ups) {
-          showBanner('¡NIVEL ' + u.level + '!', u.items.length ? 'DESBLOQUEASTE ' + u.items[0] : '', CFG.colors.gold, 2.2, 4);
+          const newRank = rankOf(u.level) !== rankOf(u.level - 1);
+          showBanner('¡NIVEL ' + u.level + '!', newRank ? 'NUEVO RANGO: ' + rankOf(u.level) : u.items.length ? 'DESBLOQUEASTE ' + u.items[0] : '', CFG.colors.gold, 2.2, 4);
           for (const it of u.items) toast('¡DESBLOQUEASTE!', it + '  (EN COLECCION)', CFG.colors.gold);
           if (u.items.length) { PROF.newItems = true; saveProfile(); }
         }
@@ -1843,6 +2039,7 @@ function drawWorld(g) {
     gs = f.R * FG.inner * pulse; g.globalAlpha = FG.innerAlpha; g.drawImage(gl, f.x - gs / 2, f.y - gs / 2, gs, gs);
     g.globalCompositeOperation = 'source-over'; g.imageSmoothingEnabled = false; g.globalAlpha = 1;
   }
+  if (muts.length) drawMutants(g);
   drawFlashes(g);
   for (const p of parts) {
     g.globalAlpha = Math.min(1, p.life * 3); g.fillStyle = p.col;
@@ -1994,6 +2191,14 @@ function iconBtns(g, withPause) {
 }
 
 function drawHud(g) {
+  if (G.mode === 'mutante') {
+    const t = safe.t + 4, l = safe.l + 4;
+    drawText(g, 'GEN ' + G.mutGen, l, t, 2, '#b06aff');
+    drawText(g, 'EN PANTALLA ' + muts.length, l, t + 13, 1, CFG.colors.dim);
+    drawText(g, 'RECORD GEN ' + PROF.best.mutante, l, t + 22, 1, CFG.colors.dim);
+    iconBtns(g, true);
+    return;
+  }
   if (isRelax()) {
     const t = safe.t + 4, l = safe.l + 4, b = 1 + 0.3 * (1 - springStep(G.trozosT, 4.5, 0.3)), txt = String(G.trozos);
     drawText(g, txt, l + textW(txt, 2) / 2, t, 2, '#9af0ff', 'center', CFG.colors.shadow, b);
@@ -2124,7 +2329,7 @@ function drawTitle(g) {
   }
   y += sc * 5 + 8;
   // nivel y experiencia
-  drawText(g, 'NIVEL ' + PROF.level, 8, y, 1, C.gold);
+  drawText(g, 'NIVEL ' + PROF.level + '  ' + rankOf(PROF.level), 8, y, 1, C.gold);
   drawText(g, PROF.xp + '/' + xpNeed(PROF.level) + ' XP', W - 8, y, 1, C.dim, 'right');
   xpBar(g, 8, y + 7, W - 16, PROF.xp / xpNeed(PROF.level), C.gold);
   y += 16;
@@ -2140,19 +2345,28 @@ function drawTitle(g) {
     y += 9;
   });
   // botones de modo (2x2) + colección / estadísticas
-  const bw = Math.floor((W - 20) / 2), bh = 19, by = Math.max(y + 10, H - safe.b - 78);
+  const bw = Math.floor((W - 20) / 2), bh = 19, by = Math.max(y + 10, H - safe.b - 98);
   const newbie = onboardStage() === 0 && PROF.games.relax === 0;
   if (newbie) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 5); drawText(g, 'TOCA CLASICO PARA EMPEZAR', W / 2, by - 10, 1, '#ffffff', 'center'); g.globalAlpha = 1; }
-  else drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, by - 10, 1, C.dim, 'center');
+  else if (by - 10 > y + 4) drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, by - 10, 1, C.dim, 'center');
   const playedToday = PROF.daily.last === dateKey();
-  button(g, 8, by, bw, bh, 'CLASICO', () => startMode('classic'), C.gold, 2);
-  button(g, 12 + bw, by, bw, bh, 'RELAX', () => startMode('relax'), '#9af0ff', 2);
-  button(g, 8, by + bh + 4, bw, bh, '3 VIDAS', () => startMode('vidas'), '#ff7a9a', 2);
-  button(g, 12 + bw, by + bh + 4, bw, bh, playedToday ? 'DIARIO✓' : 'DIARIO', () => startMode('daily'), '#5dffb0', 2);
-  const sy = by + (bh + 4) * 2 + 2;
-  button(g, 8, sy, bw, 13, 'COLECCION', () => { G.state = 'coleccion'; G.screenT = 0; if (PROF.newItems) { PROF.newItems = false; saveProfile(); } }, PROF.newItems ? C.gold : '#c8b8e8');
-  if (PROF.newItems) { const s2 = 1 + 0.15 * Math.sin(G.rt * 8); drawText(g, 'NUEVO', 8 + bw - 2, sy - 3, 1, '#ff4a8a', 'right', C.shadow, s2); }
-  button(g, 12 + bw, sy, bw, 13, 'ESTADISTICAS', () => { G.state = 'stats'; G.screenT = 0; }, '#c8b8e8');
+  button(g, 8, by, bw, bh, 'CLASICO', () => go(() => startMode('classic')), C.gold, 2);
+  button(g, 12 + bw, by, bw, bh, 'RELAX', () => go(() => startMode('relax')), '#9af0ff', 2);
+  button(g, 8, by + bh + 4, bw, bh, '3 VIDAS', () => go(() => startMode('vidas')), '#ff7a9a', 2);
+  button(g, 12 + bw, by + bh + 4, bw, bh, playedToday ? 'DIARIO✓' : 'DIARIO', () => go(() => startMode('daily')), '#5dffb0', 2);
+  const my = by + (bh + 4) * 2;
+  button(g, 8, my, W - 16, 15, (g2, bx, by2, bw2) => {
+    drawText(g2, 'MUTANTE', W / 2 - 8, by2 + 5, 1, '#b06aff', 'center');
+    const hue = (G.rt * 90) % 360; drawText(g2, 'LAB', W / 2 + 26, by2 + 5, 1, `hsl(${hue},100%,70%)`, 'center');
+  }, () => go(() => startMode('mutante')), '#b06aff');
+  const sy = my + 19, sw = Math.floor((W - 20) / 2);
+  const openScreen = st => go(() => { G.state = st; });
+  button(g, 8, sy, sw, 13, 'COLECCION', () => { openScreen('coleccion'); if (PROF.newItems) { PROF.newItems = false; saveProfile(); } }, PROF.newItems ? C.gold : '#c8b8e8');
+  if (PROF.newItems) { const s2 = 1 + 0.15 * Math.sin(G.rt * 8); drawText(g, 'NUEVO', 8 + sw - 2, sy - 3, 1, '#ff4a8a', 'right', C.shadow, s2); }
+  const nAch = Object.keys(PROF.ach).length;
+  button(g, 12 + sw, sy, sw, 13, 'LOGROS ' + nAch + '/' + ACHS.length, () => openScreen('logros'), '#c8b8e8');
+  button(g, 8, sy + 16, sw, 13, 'ESTADISTICAS', () => openScreen('stats'), '#c8b8e8');
+  button(g, 12 + sw, sy + 16, sw, 13, 'AJUSTES', () => openScreen('ajustes'), '#c8b8e8');
   drawText(g, 'V' + VERSION, W - safe.r - 4, safe.t + 20, 1, '#5a4a70', 'right');
   button(g, safe.l + 3, safe.t + 3, 30, 13, 'MENU', goMenu, '#c8b8e8');
   iconBtns(g, false);
@@ -2200,7 +2414,77 @@ function drawCollection(g) {
     y += bs + 10;
   }
   drawText(g, 'SUBI DE NIVEL JUGANDO Y CON MISIONES', W / 2, y, 1, C.dim, 'center');
-  button(g, W / 2 - 35, H - safe.b - 24, 70, 16, 'VOLVER', () => { G.state = 'title'; }, '#c8b8e8');
+  button(g, W / 2 - 35, H - safe.b - 24, 70, 16, 'VOLVER', () => go(() => { G.state = 'title'; }), '#c8b8e8');
+}
+function drawMedal(g, x, y, on) {
+  const rows = ['.###.', '#####', '##.##', '#####', '.###.', '.#.#.'];
+  rows.forEach((r, yy) => [...r].forEach((ch, xx) => { if (ch === '#') { g.fillStyle = on ? (yy < 2 && xx < 2 ? '#fff6a0' : '#ffd400') : '#3a2e48'; g.fillRect(x + xx, y + yy, 1, 1); } }));
+  if (on) { g.fillStyle = '#ff4a5a'; g.fillRect(x + 1, y + 5, 1, 1); g.fillRect(x + 3, y + 5, 1, 1); }
+}
+function drawAchievements(g) {
+  const C = CFG.colors, n = Object.keys(PROF.ach).length;
+  screenBg(g, 'LOGROS', C.gold);
+  drawText(g, n + ' DE ' + ACHS.length + '  -  TOCA UNO PARA VER QUE PIDE', W / 2, safe.t + 42, 1, C.dim, 'center');
+  const colW = Math.floor((W - 12) / 2), rowH = 11, y0 = safe.t + 54;
+  ACHS.forEach((a, i) => {
+    const col = i % 2, row = Math.floor(i / 2), x = 6 + col * colW, y = y0 + row * rowH, on = !!PROF.ach[a.id];
+    const k = clamp((G.screenT - i * 0.02) / 0.25, 0, 1);
+    g.globalAlpha = k;
+    drawMedal(g, x + 1, y, on);
+    drawText(g, on || !a.secret ? a.name : '???', x + 9, y + 1, 1, on ? '#ffffff' : '#6a5a80');
+    g.globalAlpha = 1;
+    btns.push({ x, y: y - 2, w: colW - 2, h: rowH, act: () => { toast(on || !a.secret ? a.name : '???', on || !a.secret ? a.desc + (on ? '  ✓ ' + PROF.ach[a.id] : '') : 'ES UN SECRETO...', on ? C.gold : '#9af0ff'); Snd.ui(); } });
+  });
+  button(g, W / 2 - 35, H - safe.b - 24, 70, 16, 'VOLVER', () => go(() => { G.state = 'title'; }), '#c8b8e8');
+}
+let wipeArm = -99;   // borrar progreso pide dos toques (el segundo dentro de 3 s)
+function drawSettings(g) {
+  const C = CFG.colors, ST = PROF.settings;
+  screenBg(g, 'AJUSTES', '#c8b8e8');
+  let y = safe.t + 48;
+  const row = (label, value, act, col) => {
+    drawText(g, label, 10, y + 4, 1, C.dim);
+    button(g, W - 10 - 62, y, 62, 13, value, act, col || '#c8b8e8');
+    y += 19;
+  };
+  // volumen con - y +
+  drawText(g, 'VOLUMEN', 10, y + 4, 1, C.dim);
+  button(g, W - 10 - 62, y, 13, 13, '-', () => { ST.vol = Math.max(0, Math.round((ST.vol - 0.1) * 10) / 10); saveProfile(); Snd.setVol(); Snd.ui(); }, '#c8b8e8');
+  button(g, W - 10 - 13, y, 13, 13, '+', () => { ST.vol = Math.min(1, Math.round((ST.vol + 0.1) * 10) / 10); saveProfile(); Snd.setVol(); Snd.ui(); }, '#c8b8e8');
+  xpBar(g, W - 10 - 46, y + 5, 30, ST.vol, '#9af0ff');
+  y += 19;
+  row('EFECTOS', S.reduced ? 'REDUCIDOS' : 'COMPLETOS', toggleFx, S.reduced ? '#6a5a80' : C.gold);
+  row('SONIDO', Snd.muted ? 'APAGADO' : 'PRENDIDO', toggleMute, Snd.muted ? '#6a5a80' : '#9af0ff');
+  row('AVISOS DE AYUDA', ST.tips ? 'SI' : 'NO', () => { ST.tips = !ST.tips; saveProfile(); Snd.ui(); }, ST.tips ? '#5dffb0' : '#6a5a80');
+  row('VER AVISOS DE NUEVO', 'REINICIAR', () => { PROF.seen = {}; saveProfile(); toast('LISTO', 'LOS AVISOS VAN A VOLVER A APARECER', '#9af0ff'); Snd.ui(); });
+  const armed = G.rt - wipeArm < 3;
+  row('BORRAR PROGRESO', armed ? '¿SEGURO?' : 'BORRAR', () => {
+    if (!armed) { wipeArm = G.rt; Snd.streakLost(); return; }
+    const keep = PROF.settings; Object.assign(PROF, defaultProfile()); PROF.settings = keep; PROF.history = []; PROF.ach = {};
+    G.best = 0; lsSet(LS_BEST, '0'); refreshMissions(); SPOON = makeSpoon('acero'); applyTrail(); buildBg(); backdropT = -1; wipeArm = -99;
+    toast('PROGRESO BORRADO', 'EMPEZAS DE CERO', CFG.colors.red);
+  }, armed ? C.red : '#ff9ad8');
+  y += 6;
+  drawText(g, 'CUCHARAZO V' + VERSION, W / 2, y, 1, '#5a4a70', 'center');
+  drawText(g, 'HECHO A MANO, PIXEL POR PIXEL', W / 2, y + 9, 1, '#5a4a70', 'center');
+  button(g, W / 2 - 35, H - safe.b - 24, 70, 16, 'VOLVER', () => go(() => { G.state = 'title'; }), '#c8b8e8');
+}
+// cuenta regresiva y transición
+function drawCountdown(g) {
+  if (G.state !== 'play' || !(G.countdown > 0)) return;
+  const n = Math.ceil(G.countdown / 0.7), s = springStep(G.countT || 0, 4, 0.35) * (1 + 0.3 * (1 - springStep(G.countT || 0, 3, 0.5)));
+  g.globalAlpha = clamp((G.countdown % 0.7) / 0.2, 0, 1);
+  drawText(g, String(n), W / 2, H * 0.52, 7, '#ffffff', 'center', CFG.colors.shadow, s);
+  g.globalAlpha = 1;
+}
+function drawTransition(g) {
+  if (!trans) return;
+  const t = trans.t, cov = t < 0.2 ? t / 0.2 : 1 - (t - 0.2) / 0.22, q = 12, cols = Math.ceil(W / q) + 1, rows = Math.ceil(H / q) + 1;
+  g.fillStyle = '#0a0610';
+  for (let yy = 0; yy < rows; yy++) for (let xx = 0; xx < cols; xx++) {
+    const k = (xx + yy) / (cols + rows), sz = clamp((cov * 1.6 - k * 0.6) / 1.0, 0, 1) * q;
+    if (sz > 0.3) g.fillRect(xx * q + (q - sz) / 2, yy * q + (q - sz) / 2, sz, sz);
+  }
 }
 const spoonCache = {};
 function makeSpoonCached(k) { return spoonCache[k] || (spoonCache[k] = makeSpoon(k)); }
@@ -2208,23 +2492,32 @@ function makeSpoonCached(k) { return spoonCache[k] || (spoonCache[k] = makeSpoon
 function drawStats(g) {
   const C = CFG.colors, T = PROF.totals, D = PROF.daily;
   screenBg(g, 'ESTADISTICAS', '#9af0ff');
-  const mins = Math.floor(T.time / 60), games = PROF.games.classic + PROF.games.relax + PROF.games.vidas + PROF.games.daily;
+  const mins = Math.floor(T.time / 60);
   const rows = [
-    ['NIVEL', PROF.level], ['PARTIDAS', games], ['TIEMPO JUGADO', mins + ' MIN'], null,
-    ['RECORD CLASICO', G.best], ['RECORD 3 VIDAS', PROF.best.vidas], ['DIARIO HOY', D.scores[dateKey()] != null ? D.scores[dateKey()] : '-'],
-    ['RACHA DE DIAS', D.streak + ' (MAX ' + D.bestStreak + ')'], null,
-    ['FRUTAS CORTADAS', T.fruits], ['TROZOS EN RELAX', T.trozos], ['CORTES PERFECTOS', T.perfect], ['PICADITOS', T.picadito],
-    ['MANGOS DORADOS', T.golden], ['BURBUJAS REVENTADAS', T.cash], ['MEJOR COMBO', PROF.bestCombo ? 'X' + PROF.bestCombo : '-'], ['MEJOR RACHA', PROF.bestStreak],
+    ['PARTIDAS', totalGames()], ['TIEMPO JUGADO', mins + ' MIN'], ['RECORD CLASICO', G.best], ['RECORD 3 VIDAS', PROF.best.vidas],
+    ['MUTANTE (MAX GEN)', PROF.best.mutante], ['DIARIO HOY', D.scores[dateKey()] != null ? D.scores[dateKey()] : '-'], ['RACHA DE DIAS', D.streak + ' (MAX ' + D.bestStreak + ')'],
+    ['FRUTAS CORTADAS', T.fruits], ['CORTES PERFECTOS', T.perfect], ['PICADITOS', T.picadito], ['MEJOR COMBO', PROF.bestCombo ? 'X' + PROF.bestCombo : '-'],
+    ['MEJOR RACHA', PROF.bestStreak], ['LOGROS', Object.keys(PROF.ach).length + '/' + ACHS.length],
   ];
-  let y = safe.t + 44;
-  for (const r of rows) {
-    if (!r) { y += 5; continue; }
-    drawText(g, r[0], 10, y, 1, C.dim);
-    drawText(g, String(r[1]), W - 10, y, 1, '#ffffff', 'right');
-    y += 10;
-  }
-  drawText(g, 'CUCHARAZO V' + VERSION, W / 2, y + 6, 1, '#5a4a70', 'center');
-  button(g, W / 2 - 35, H - safe.b - 24, 70, 16, 'VOLVER', () => { G.state = 'title'; }, '#c8b8e8');
+  let y = safe.t + 42;
+  for (const r of rows) { drawText(g, r[0], 10, y, 1, C.dim); drawText(g, String(r[1]), W - 10, y, 1, '#ffffff', 'right'); y += 9; }
+  // gráfico: últimas partidas puntuadas (clásico y diario)
+  const hist = PROF.history.filter(h => h.m === 'classic' || h.m === 'daily').slice(-12);
+  y += 4;
+  drawText(g, 'ULTIMAS PARTIDAS', 10, y, 1, '#ffffff');
+  if (hist.length) {
+    const avg = Math.round(hist.reduce((a, h) => a + h.s, 0) / hist.length);
+    drawText(g, 'PROMEDIO ' + avg, W - 10, y, 1, C.dim, 'right');
+    const gy = y + 9, gh = Math.max(16, Math.min(34, H - safe.b - 34 - gy)), max = Math.max(1, ...hist.map(h => h.s)), bw = Math.floor((W - 20) / 12);
+    g.fillStyle = '#1c1428'; g.fillRect(10, gy, W - 20, gh);
+    hist.forEach((h, i) => {
+      const k = clamp((G.screenT - i * 0.04) / 0.35, 0, 1), bh2 = Math.max(1, Math.round(gh * h.s / max * (1 - Math.pow(1 - k, 3))));
+      g.fillStyle = h.s === max ? C.gold : h.m === 'daily' ? '#5dffb0' : '#9a8cb0';
+      g.fillRect(11 + i * bw, gy + gh - bh2, bw - 2, bh2);
+    });
+    const ay = gy + gh - Math.round(gh * avg / max); g.fillStyle = '#ff9ad8'; for (let x = 10; x < W - 10; x += 3) g.fillRect(x, ay, 2, 1);
+  } else drawText(g, 'TODAVIA NADA', W - 10, y, 1, C.dim, 'right');
+  button(g, W / 2 - 35, H - safe.b - 24, 70, 16, 'VOLVER', () => go(() => { G.state = 'title'; }), '#c8b8e8');
 }
 
 function drawPause(g) {
@@ -2232,9 +2525,9 @@ function drawPause(g) {
   drawText(g, 'PAUSA', W / 2, H * 0.3, 4, '#ffffff', 'center');
   const bw = 80, x = W / 2 - bw / 2;
   button(g, x, H * 0.45, bw, 18, 'SEGUIR', resume, CFG.colors.gold, 2);
-  if (isRelax()) button(g, x, H * 0.45 + 26, bw, 14, 'TERMINAR', () => { G.state = 'play'; fruits.length = 0; showResults(); }, '#9af0ff');
-  else button(g, x, H * 0.45 + 26, bw, 14, 'REINICIAR', startGame, '#c8b8e8');
-  button(g, x, H * 0.45 + 46, bw, 14, 'INICIO', goTitle, '#c8b8e8');
+  if (isRelax() || G.mode === 'mutante') button(g, x, H * 0.45 + 26, bw, 14, 'TERMINAR', () => { G.state = 'play'; fruits.length = 0; showResults(); }, '#9af0ff');
+  else button(g, x, H * 0.45 + 26, bw, 14, 'REINICIAR', () => go(startGame), '#c8b8e8');
+  button(g, x, H * 0.45 + 46, bw, 14, 'INICIO', () => go(goTitle), '#c8b8e8');
   let y = H * 0.45 + 70;
   drawText(g, 'MISIONES', 8, y, 1, '#ffffff'); y += 9;
   for (const m of PROF.missions) { missionLine(g, m, y); y += 9; }
@@ -2244,8 +2537,8 @@ function drawResults(g) {
   const C = CFG.colors, sp = CFG.fx.textSpring, e = springStep(G.resultsT, 2.2, 0.55), relax = isRelax(), RS = G.res;
   g.fillStyle = '#0a0610'; g.globalAlpha = 0.88 * clamp(G.resultsT * 3, 0, 1); g.fillRect(0, 0, W, H); g.globalAlpha = 1;
   let y = safe.t + 6;
-  const head = G.mode === 'daily' ? 'DESAFIO ' + dateLabel() : G.mode === 'vidas' ? '3 VIDAS' : 'TU OBRA';
-  drawText(g, head, W / 2, y, 2, G.mode === 'daily' ? '#5dffb0' : G.mode === 'vidas' ? '#ff7a9a' : C.gold, 'center', C.shadow, springStep(G.resultsT - 0.05, sp.f, sp.z));
+  const head = G.mode === 'daily' ? 'DESAFIO ' + dateLabel() : G.mode === 'vidas' ? '3 VIDAS' : G.mode === 'mutante' ? 'MUTANTE' : 'TU OBRA';
+  drawText(g, head, W / 2, y, 2, G.mode === 'daily' ? '#5dffb0' : G.mode === 'vidas' ? '#ff7a9a' : G.mode === 'mutante' ? '#b06aff' : C.gold, 'center', C.shadow, springStep(G.resultsT - 0.05, sp.f, sp.z));
   y += 14;
   // "Tu obra" en un cuadrito
   const th = Math.round(H * 0.27 * e), tw = Math.round(th * W / H), tx = W / 2 - tw / 2;
@@ -2257,14 +2550,16 @@ function drawResults(g) {
   }
   y += Math.round(H * 0.27) + 7;
   // número principal
-  drawText(g, relax ? G.trozos + ' TROZOS' : String(G.score), W / 2, y, relax ? 2 : 3, relax ? '#9af0ff' : '#ffffff', 'center', C.shadow, springStep(G.resultsT - 0.3, sp.f, sp.z));
-  y += relax ? 13 : 18;
+  const mut = G.mode === 'mutante';
+  drawText(g, mut ? 'GENERACION ' + G.mutGen : relax ? G.trozos + ' TROZOS' : String(G.score), W / 2, y, relax || mut ? 2 : 3, mut ? '#b06aff' : relax ? '#9af0ff' : '#ffffff', 'center', C.shadow, springStep(G.resultsT - 0.3, sp.f, sp.z));
+  y += relax || mut ? 13 : 18;
   if (G.newBest) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 6); drawText(g, '¡NUEVO RECORD!', W / 2, y, 1, '#5dffb0', 'center', C.shadow, springStep(G.resultsT - 0.5, sp.f, sp.z)); g.globalAlpha = 1; }
+  else if (mut) drawText(g, G.mutSplits + ' MUTACIONES - RECORD GEN ' + PROF.best.mutante, W / 2, y, 1, C.dim, 'center');
   else if (!relax) drawText(g, (G.mode === 'daily' ? 'MEJOR HOY ' : 'MEJOR ') + bestForMode(), W / 2, y, 1, C.dim, 'center');
   else drawText(g, G.fruitsCut + ' FRUTAS', W / 2, y, 1, C.dim, 'center');
   y += 10;
   // desglose: de dónde salieron los puntos
-  if (!relax && G.src) {
+  if (!relax && !mut && G.src) {
     const rows = [['CORTES', G.src.cortes, '#ffffff'], ['COMBOS', G.src.combos, '#ff9ad8'], ['PICADITOS', G.src.picaditos, '#9af0ff'], ['BOLA 8', G.src.bola, C.red]].filter(r => r[1]);
     rows.forEach((r, i) => {
       const col = i % 2, row = Math.floor(i / 2), x0 = col ? W / 2 + 4 : 8, x1 = col ? W - 8 : W / 2 - 4, yy = y + row * 9;
@@ -2289,9 +2584,10 @@ function drawResults(g) {
   for (const m of PROF.missions) { missionLine(g, m, y); y += 9; }
   const by = Math.max(y + 4, Math.min(H - safe.b - 24, y + 14)), bw = Math.floor((W - 16) / 3) - 3;
   if (G.resultsT > 0.6) {
-    button(g, 6, by, bw, 18, 'OTRA', () => startMode(G.mode), C.gold, 2);
+    const md = G.mode;
+    button(g, 6, by, bw, 18, 'OTRA', () => go(() => startMode(md)), C.gold, 2);
     button(g, 6 + bw + 4, by, bw, 18, 'GUARDAR', saveArt, '#8af0ff');
-    button(g, 6 + (bw + 4) * 2, by, bw, 18, 'INICIO', goTitle, '#c8b8e8');
+    button(g, 6 + (bw + 4) * 2, by, bw, 18, 'INICIO', () => go(goTitle), '#c8b8e8');
   }
 }
 
@@ -2314,11 +2610,15 @@ function render() {
   if (G.state === 'title') drawTitle(ctx);
   else if (G.state === 'coleccion') drawCollection(ctx);
   else if (G.state === 'stats') drawStats(ctx);
+  else if (G.state === 'logros') drawAchievements(ctx);
+  else if (G.state === 'ajustes') drawSettings(ctx);
   else if (G.state === 'play' || G.state === 'finale' || G.state === 'paused') drawHud(ctx);
   if (G.state !== 'paused') drawBanner(ctx);
   if (G.state === 'paused') drawPause(ctx);
   if (G.state === 'results') drawResults(ctx);
+  drawCountdown(ctx);
   drawToast(ctx);
+  drawTransition(ctx);
 }
 
 let last = 0;
@@ -2334,7 +2634,7 @@ window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 resize();
 refreshMissions();
-window.__cz = { PROF, MISSIONS, missionEvent, refreshMissions, goTitle, startMode, equip, grantXp, get bubbles() { return bubbles; }, spawnBubble, get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
+window.__cz = { get muts() { return muts; }, PROF, MISSIONS, missionEvent, refreshMissions, goTitle, startMode, equip, grantXp, get bubbles() { return bubbles; }, spawnBubble, get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
 requestAnimationFrame(frame);
 })();
 </script>
