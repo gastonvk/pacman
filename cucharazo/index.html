@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '2.3';
+const VERSION = '3.0';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -69,6 +69,18 @@ const CFG = {
   aji: { timePenalty: 5, burnDur: 1.0 },
   huevo: { dur: 1.8, fade: 0.6, alpha: 0.6, blobs: 6, spring: { f: 4.5, z: 0.45 } },   // mancha del huevo: corta, translúcida
   pieces: { drift: [18, 38], pop: [15, 35], spin: [2, 6] },
+  // ---------------- ECONOMÍA (inspirada en los "tycoon" de granja) ----------------
+  // Cortando frutas ganás PEPITAS (van a la bolsa, no se pierden). La CAJA las vende sola, por segundo,
+  // y las convierte en PLATA ($). Con plata mejorás la caja (vende más rápido y guarda más) y las frutas (dan más pepitas).
+  eco: {
+    offlineMax: 8 * 3600,                    // la caja sigue vendiendo hasta 8 h mientras no jugás
+    reg: { rate: 1, rateMul: 1.4, cap: 300, capMul: 1.6, price: 1, priceAdd: 0.1, cost: 150, costMul: 1.75 },
+    fruit: { cost: 60, costMul: 1.55, bonus: 0.5 },   // cada nivel de fruta: +50 % de pepitas
+    gold: { naranja: 1, manzana: 1, banana: 1, frutilla: 1, kiwi: 1, uva: 0.5, coco: 2, sandia: 2, mango: 10, trozo: 1 },
+    genDecay: 0.5,       // CADA corte da oro: el primero da más, y cada re-corte de la misma fruta da la mitad que el anterior
+    relax: 0.5, combo: 1, picadito: 3, mutSplit: 1,
+    upgradeKinds: ['naranja', 'manzana', 'banana', 'frutilla', 'kiwi', 'uva', 'coco', 'sandia', 'mango'],
+  },
   // MODO MUTANTE (laboratorio): todo flota sin gravedad; cortar = dividirse en 2 cosas nuevas o explotar.
   // split = chance de dividirse según cuántas cosas quedan en pantalla [≤2, 3, 4, 5+] → se mantiene entre 4 y 6.
   // decay = cuánto baja esa chance por cada generación (llegar lejos cuesta cada vez más)
@@ -282,6 +294,7 @@ const TIPS = {
 function defaultProfile() {
   return { v: 1, xp: 0, level: 1, games: { classic: 0, relax: 0, vidas: 0, daily: 0, mutante: 0 }, best: { vidas: 0, mutante: 0 },
     ach: {}, history: [], settings: { vol: 0.8, tips: true },
+    eco: { gold: 0, cash: 0, reg: 1, regCash: 0, last: 0, total: 0, sold: 0, earned: 0, fruitLvl: {} },
     totals: { fruits: 0, trozos: 0, perfect: 0, picadito: 0, golden: 0, cash: 0, time: 0 }, bestCombo: 0, bestStreak: 0,
     seen: {}, equip: { spoon: 'acero', trail: 'clasica', bg: 'cocina' }, missions: [], daily: { last: '', streak: 0, bestStreak: 0, scores: {} } };
 }
@@ -302,6 +315,7 @@ function loadProfile() {
 const PROF = loadProfile();
 if (!Array.isArray(PROF.history)) PROF.history = [];
 if (!PROF.ach || typeof PROF.ach !== 'object') PROF.ach = {};
+if (!PROF.eco.fruitLvl || typeof PROF.eco.fruitLvl !== 'object') PROF.eco.fruitLvl = {};
 // Rangos: le dan un título a tu nivel
 const RANKS = [[1, 'APRENDIZ'], [3, 'AYUDANTE'], [5, 'COCINERO'], [8, 'SOUS CHEF'], [11, 'CHEF'], [14, 'MAESTRO'], [18, 'LEYENDA']];
 function rankOf(l) { let r = RANKS[0][1]; for (const [lv, n] of RANKS) if (l >= lv) r = n; return r; }
@@ -368,7 +382,7 @@ const GL = {
   '!': ['#', '#', '#', '.', '#'], '¡': ['#', '.', '#', '#', '#'], '+': ['...', '.#.', '###', '.#.', '...'],
   '-': ['...', '...', '###', '...', '...'], ':': ['.', '#', '.', '#', '.'], '.': ['.', '.', '.', '.', '#'],
   '/': ['..#', '..#', '.#.', '#..', '#..'], '?': ['##.', '..#', '.#.', '...', '.#.'], '¿': ['.#.', '...', '.#.', '#..', '.##'],
-  '=': ['...', '###', '...', '###', '...'], '✓': ['...', '..#', '#.#', '.#.', '...'],
+  '=': ['...', '###', '...', '###', '...'], '$': ['.####', '#.#..', '.###.', '..#.#', '####.'], '%': ['#.#', '..#', '.#.', '#..', '#.#'], '✓': ['...', '..#', '#.#', '.#.', '...'],
   '<': ['..#', '.#.', '#..', '.#.', '..#'], '>': ['#..', '.#.', '..#', '.#.', '#..'], '(': ['.#', '#.', '#.', '#.', '.#'], ')': ['#.', '.#', '.#', '.#', '#.'], ',': ['.', '.', '.', '#', '#'], "'": ['#', '#', '.', '.', '.'], ' ': ['..', '..', '..', '..', '..'],
 };
 const norm = s => String(s).toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -524,6 +538,19 @@ const MUTS = {
   fantasma: { col: '#e8e8ff', pal: { '#': '#e8e8ff', k: '#1a1430' }, rows: ['..#####..', '.#######.', '##k##k###', '##k##k###', '#########', '#########', '#.##.##.#'] },
 };
 const MUT_KEYS = Object.keys(MUTS);
+// Íconos del negocio (mismo estilo que el laboratorio)
+const BIZ = {
+  caja:    { col: '#ffb040', pal: { '#': '#e0902a', w: '#9af0ff', o: '#fff2c8', k: '#8a4a10', g: '#5dff7a' },
+             rows: ['....#####..', '....#www#..', '....#####..', '.#########.', '.#o#o#o#o#.', '.#########.', '.#o#o#o#o#.', '###########', '#kkkgkkkkk#', '###########'] },
+  bolsa:   { col: '#ffd400', pal: { '#': '#c89a3a', o: '#8a6020', y: '#ffd400', w: '#f0d080' },
+             rows: ['...o...o...', '....ooo....', '...#####...', '..##yyy##..', '.##y#y####.', '.###yyy###.', '.####y#y##.', '.##yyyy###.', '.w###y####.', '..#######..'] },
+  mejorar: { col: '#5dff7a', pal: { '#': '#3ad65a', w: '#c8ffd0' },
+             rows: ['...#.....#.', '..###...###', '.##w##.##w##', '...#.....#.', '...#..#..#.', '...#.###.#.', '...##w###..', '...#..#..#.', '......#....'] },
+  volver:  { col: '#ff7a9a', pal: { '#': '#ff7a9a', w: '#ffd0dc' },
+             rows: ['...#.....', '..##.....', '.#w######', '#########', '.########', '..##.....', '...#.....'] },
+  pepita:  { col: '#ffd400', pal: { '#': '#ffd400', w: '#fff6b0', o: '#c08a00' }, rows: ['.###..', '#ww##.', '#w####', '######', '.####o', '..oo..'] },
+};
+for (const k in BIZ) BIZ[k].cv = makeIcon(BIZ[k]);
 function makeIcon(def) {
   const rows = def.rows, w = rows[0].length + 2, h = rows.length + 2, c = mk(w, h), g = c.getContext('2d');
   const on = (x, y) => y >= 0 && y < rows.length && x >= 0 && x < rows[0].length && rows[y][x] !== '.';
@@ -588,6 +615,7 @@ const S = {
 const CAM = { zt: 1, z: new Spring(1), cx: new Spring(90), cy: new Spring(195), kx: new Spring(0), ky: new Spring(0), holds: [] };
 const fruits = [], debris = [], parts = [], drips = [], licks = [], flashes = [], bubbles = [], popups = [], rings = [];
 const muts = [];
+const hubItems = [], nuggets = [];
 let trans = null;   // transición entre pantallas
 let trail = [], stroke = null, strokeId = 0, eggCv = null, banner = null, btns = [], pressed = null;
 
@@ -918,8 +946,8 @@ function spawnWave() {
 function resetRound() {
   fruits.length = debris.length = parts.length = drips.length = licks.length = flashes.length = bubbles.length = popups.length = rings.length = 0;
   pctx.clearRect(0, 0, W, H);
-  muts.length = 0;
-  Object.assign(G, { mutGen: 0, mutSplits: 0, mutCuts: 0, mutMax: 0, mutEaster: false, lastGenAnn: 0, glotonCount: 0, picPerf: 0, countdown: 0, lastCount: 0,
+  muts.length = 0; nuggets.length = 0;
+  Object.assign(G, { goldRun: 0, goldRunDisp: 0, goldT: 9, mutGen: 0, mutSplits: 0, mutCuts: 0, mutMax: 0, mutEaster: false, lastGenAnn: 0, glotonCount: 0, picPerf: 0, countdown: 0, lastCount: 0,
     src: { cortes: 0, combos: 0, picaditos: 0, bola: 0 }, perfects: 0, picaditos: 0, goldens: 0, cashes: 0, bolaHit: false,
     lives: CFG.vidas.lives, lifeT: 9, elapsed: 0, queue: [], runMissions: [], pendingXp: 0, playTime: 0, res: null, resShown: false,
     score: 0, disp: 0, timeLeft: CFG.roundTime, spawnT: 0.7, streak: 0, maxStreak: 0, lastCut: G.rt, fruitsCut: 0, trozos: 0, trozosT: 9, bestMulti: 0, bestPicadito: 0, bestCash: 0, lockT: 0, lockMult: 1, goldenCount: 0, glotonT: 0, glotonDone: false, burnT: 0, eggT: 0, newBest: false, lastSec: -1 });
@@ -1011,6 +1039,7 @@ function mutCut(m, dx, dy) {
   G.mutCuts++;
   if (R() < pSplit) {
     G.mutSplits++;
+    earnGold(m.x, m.y, CFG.eco.mutSplit);
     const nx = -dy, ny = dx, gen = m.gen + 1;
     G.mutGen = Math.max(G.mutGen, gen);
     for (const sgn of [1, -1]) {
@@ -1044,6 +1073,221 @@ function drawMutants(g) {
     const cvs = m.sp === 'burbuja' ? bubbleSprite(8, '', 1) : MUTS[m.sp].cv, k = (m.sp === 'burbuja' ? 1 : sc) * pop;
     drawSprite(g, cvs, cvs.width / 2, cvs.height / 2, m.x, m.y + bob, Math.sin(m.t * 1.3 + m.ph) * 0.15, k, k);
   }
+}
+
+// ---------------------------------------------------------------- ECONOMÍA
+const fmt = n => { n = Math.floor(n); return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : String(n); };
+const regRate = L => CFG.eco.reg.rate * Math.pow(CFG.eco.reg.rateMul, L - 1);
+const regCap = L => CFG.eco.reg.cap * Math.pow(CFG.eco.reg.capMul, L - 1);
+const regPrice = L => CFG.eco.reg.price + CFG.eco.reg.priceAdd * (L - 1);
+const regCost = L => Math.round(CFG.eco.reg.cost * Math.pow(CFG.eco.reg.costMul, L - 1));
+const fruitLvl = k => PROF.eco.fruitLvl[k] || 1;
+const fruitMult = k => 1 + CFG.eco.fruit.bonus * (fruitLvl(k) - 1);
+const fruitCost = k => { const b = CFG.eco.gold[k] || 1; return Math.round(CFG.eco.fruit.cost * Math.pow(CFG.eco.fruit.costMul, fruitLvl(k) - 1) * (b >= 10 ? 4 : b >= 2 ? 1.5 : 1)); };
+let ecoSaveT = 0;
+// la caja vende pepitas por segundo (también mientras no jugás) y guarda la plata hasta que la cobrás
+function ecoTick() {
+  const E = PROF.eco, t = Date.now();
+  if (!E.last) { E.last = t; return 0; }
+  const dt = clamp((t - E.last) / 1000, 0, CFG.eco.offlineMax);
+  E.last = t;
+  const price = regPrice(E.reg), space = Math.max(0, regCap(E.reg) - E.regCash);
+  const sold = Math.max(0, Math.min(E.gold, regRate(E.reg) * dt, space / price));
+  if (sold > 0) { E.gold -= sold; E.regCash += sold * price; E.sold += sold; }
+  return sold;
+}
+// ganar pepitas: se guardan al instante (no se pierden) y vuelan al contador
+function earnGold(wx, wy, val) {
+  if (!(G.state === 'play' || G.state === 'finale') || !(val > 0)) return;
+  PROF.eco.gold += val; PROF.eco.total += val; G.goldRun += val;
+  const sx = (wx - camX()) * CAM.z.x + W / 2, sy = (wy - camY()) * CAM.z.x + H / 2;
+  if (nuggets.length >= 24) { nuggets[Math.floor(Math.random() * nuggets.length)].val += val; return; }
+  nuggets.push({ x: sx, y: sy, vx: rand(-45, 45), vy: rand(-80, -35), t: 0, val, kind: 'gold' });
+}
+function goldHudPos() { return G.state === 'hub' ? [safe.l + 10, safe.t + 9] : [W - safe.r - 10, safe.t + 23]; }
+function cashHudPos() { return [W - safe.r - 10, safe.t + 9]; }
+function updateNuggets(dt) {
+  for (let i = nuggets.length - 1; i >= 0; i--) {
+    const n = nuggets[i], [tx, ty] = n.kind === 'cash' ? cashHudPos() : goldHudPos();
+    n.t += dt;
+    if (n.t < 0.18) { n.x += n.vx * dt; n.y += n.vy * dt; n.vy += 200 * dt; }   // salta
+    else { const k = Math.min(1, dt * (5 + n.t * 14)); n.x += (tx - n.x) * k; n.y += (ty - n.y) * k; }   // vuela al contador, cada vez más rápido
+    if ((Math.abs(n.x - tx) < 3 && Math.abs(n.y - ty) < 3) || n.t > 1.8) {
+      if (n.kind === 'cash') { G.cashT = 0; Snd.coin(); } else { G.goldRunDisp += n.val; G.goldT = 0; Snd.pepita(); }
+      nuggets.splice(i, 1);
+    }
+  }
+}
+function drawNuggets(g) {
+  for (const n of nuggets) {
+    const s = 1 + Math.min(0.6, Math.log10(1 + n.val) * 0.4), spin = Math.sin(n.t * 18) * 0.3;
+    if (n.kind === 'cash') { drawText(g, '$', n.x, n.y - 3, 1, '#5dff7a', 'center', CFG.colors.shadow, s); continue; }
+    const c = BIZ.pepita.cv;
+    drawSprite(g, c, c.width / 2, c.height / 2, n.x, n.y, spin, s, s);
+  }
+}
+
+// ---------------------------------------------------------------- TU NEGOCIO (menú que se corta)
+const iconBig = {};
+function bigIcon(key) {
+  if (iconBig[key]) return iconBig[key];
+  const src = (BIZ[key] || MUTS[key]).cv, c = mk(src.width * 2, src.height * 2), g = c.getContext('2d');
+  g.imageSmoothingEnabled = false; g.drawImage(src, 0, 0, c.width, c.height);
+  return (iconBig[key] = { cv: c, img: g.getImageData(0, 0, c.width, c.height), cx: c.width / 2, cy: c.height / 2, R: Math.max(c.width, c.height) / 2 - 1 });
+}
+function hubItem(o, i) {
+  let spr;
+  if (o.fruit) { const S2 = SPR[o.fruit], d = DEFS[o.fruit]; spr = { cv: S2.cv, img: S2.img, cx: S2.cx, cy: S2.cy, R: Math.max(d.r, d.ry || d.r) }; }
+  else spr = bigIcon(o.icon);
+  return Object.assign({ sx: o.x, sy: H + 30, x: o.x, y: H + 30, tx: o.x, ty: o.y, t: 0, delay: i * 0.07, alive: true }, spr, o);
+}
+function openHub(panel) {
+  for (const it of hubItems) if (it.alive) debris.push({ cv: it.cv, cx: it.cx, cy: it.cy, x: it.x, y: it.y, rot: 0, vrot: rand(-3, 3), vx: rand(-30, 30), vy: -50, g: GACC });
+  hubItems.length = 0;
+  G.state = 'hub'; G.hub = panel; G.hubT = 0; G.hubPending = null;
+  ecoTick(); saveProfile();
+  const E = PROF.eco, yA = H * 0.42, yB = H * 0.66, C = CFG.colors;
+  const back = (to) => ({ icon: 'volver', x: W * 0.16, y: H - safe.b - 24, label: 'VOLVER', col: '#ff7a9a', act: to });
+  const L = [];
+  if (panel === 'main') {
+    L.push({ icon: 'caja', x: W * 0.2, y: yA, label: 'CAJA', col: '#ffb040', act: () => openHub('caja'), badge: () => E.regCash >= 1 ? '$' + fmt(E.regCash) : '' },
+      { icon: 'mejorar', x: W * 0.5, y: yA - 10, label: 'MEJORAR', col: '#5dff7a', act: () => openHub('mejorar') },
+      { icon: 'bolsa', x: W * 0.8, y: yA, label: 'BOLSA', col: '#ffd400', act: () => openHub('bolsa') },
+      { fruit: 'sandia', x: W * 0.5, y: yB, label: '¡A CORTAR!', col: '#ff6a8a', sub: () => 'GANA ORO', act: () => openHub('modos') },
+      back(() => go(goTitle)));
+  } else if (panel === 'caja') {
+    L.push({ fruit: 'mango', x: W * 0.2, y: yB, label: 'COBRAR', col: C.gold, sub: () => '$' + fmt(E.regCash), can: () => E.regCash >= 1, deny: 'CAJA VACIA', act: collectCash },
+      { fruit: 'kiwi', x: W * 0.5, y: yB, label: 'SUBIR NIVEL', col: '#5dff7a', sub: () => '$' + fmt(regCost(E.reg)), can: () => E.cash >= regCost(E.reg), deny: 'FALTA $', act: upgradeRegister },
+      { fruit: 'frutilla', x: W * 0.8, y: yB, label: 'VOLVER', col: '#ff7a9a', act: () => openHub('main') });
+  } else if (panel === 'bolsa') {
+    L.push({ icon: 'caja', x: W * 0.35, y: yB, label: 'IR A LA CAJA', col: '#ffb040', act: () => openHub('caja') },
+      { icon: 'volver', x: W * 0.68, y: yB, label: 'VOLVER', col: '#ff7a9a', act: () => openHub('main') });
+  } else if (panel === 'mejorar') {
+    CFG.eco.upgradeKinds.forEach((k, i) => {
+      const col = i % 3, row = Math.floor(i / 3);
+      L.push({ fruit: k, x: W * (0.2 + 0.3 * col), y: H * (0.37 + 0.17 * row), label: 'NV' + fruitLvl(k), col: DEFS[k].juice, sub: () => '$' + fmt(fruitCost(k)),
+        can: () => E.cash >= fruitCost(k), deny: 'FALTA $', act: () => upgradeFruit(k) });
+    });
+    L.push(back(() => openHub('main')));
+  } else if (panel === 'modos') {
+    const played = PROF.daily.last === dateKey();
+    L.push({ fruit: 'naranja', x: W * 0.2, y: yA, label: 'CLASICO', col: C.gold, act: () => go(() => startMode('classic')) },
+      { fruit: 'manzana', x: W * 0.5, y: yA - 8, label: 'RELAX', col: '#9af0ff', act: () => go(() => startMode('relax')) },
+      { icon: 'corazon', x: W * 0.8, y: yA, label: '3 VIDAS', col: '#ff7a9a', act: () => go(() => startMode('vidas')) },
+      { icon: 'estrella', x: W * 0.32, y: yB, label: played ? 'DIARIO✓' : 'DIARIO', col: '#5dffb0', act: () => go(() => startMode('daily')) },
+      { icon: 'planeta', x: W * 0.68, y: yB, label: 'MUTANTE', col: '#b06aff', act: () => go(() => startMode('mutante')) },
+      back(() => openHub('main')));
+  }
+  L.forEach((o, i) => hubItems.push(hubItem(o, i)));
+  Snd.hubPop();
+}
+function collectCash() {
+  const E = PROF.eco, v = Math.floor(E.regCash);
+  E.cash += v; E.earned += v; E.regCash -= v;
+  const it = hubItems.find(h => h.label === 'COBRAR'), x0 = it ? it.x : W / 2, y0 = it ? it.y : H / 2;
+  for (let i = 0; i < Math.min(18, 3 + Math.floor(v / 20)); i++) nuggets.push({ x: x0, y: y0, vx: rand(-70, 70), vy: rand(-110, -40), t: rand(0, 0.08), val: 0, kind: 'cash' });
+  toast('+$' + fmt(v), 'PLATA COBRADA', '#5dff7a');
+  Snd.kaching(); saveProfile();
+  openHub('caja');
+}
+function upgradeRegister() {
+  const E = PROF.eco, c = regCost(E.reg);
+  E.cash -= c; E.reg++; saveProfile();
+  showBanner('CAJA NIVEL ' + E.reg, 'VENDE ' + regRate(E.reg).toFixed(1) + ' POR SEG', '#ffb040', 1.6, 3);
+  Snd.levelUp(); openHub('caja');
+}
+function upgradeFruit(k) {
+  const E = PROF.eco, c = fruitCost(k);
+  E.cash -= c; E.fruitLvl[k] = fruitLvl(k) + 1; saveProfile();
+  toast(k.toUpperCase() + ' NIVEL ' + fruitLvl(k), 'AHORA DA X' + fruitMult(k).toFixed(1) + ' PEPITAS', '#5dff7a');
+  Snd.mission(); openHub('mejorar');
+}
+function tryCutHub(x0, y0, x1, y1) {
+  if (G.hubPending) return;
+  const t = now(), L = Math.hypot(x1 - x0, y1 - y0) || 1, dx = (x1 - x0) / L, dy = (y1 - y0) / L;
+  for (const it of hubItems) {
+    if (!it.alive || it.t < it.delay + 0.35) continue;
+    const by = it.y + Math.sin(it.t * 2 + it.tx) * 2;
+    if (segDist(x0, y0, x1, y1, it.x, by) > it.R + 3) continue;
+    if (it.can && !it.can()) {   // no alcanza: la fruta rebota y no se corta
+      if (t - (it.denyT || 0) < 0.5) return;
+      it.denyT = t; it.kick = 0;
+      popup(it.x, by - it.R - 8, it.deny || 'NO', CFG.colors.red, 1);
+      Snd.clack(); camEvent('lose', it.x, by, dx, dy);
+      return;
+    }
+    it.alive = false;
+    const fake = { img: it.img, cv: it.cv, cx: it.cx, cy: it.cy, x: it.x, y: by, rot: 0, vx: 0, vy: 0, vrot: 0, R: it.R, def: { flesh: it.col, juice: it.col }, gen: 0, maxGen: 0, fam: null };
+    splitFruit(fake, x0, y0, dx, dy, true);
+    flash(it.x, by, dx, dy, it.R, it.col);
+    juice(it.x, by, it.col, 14, 70, dx, dy);
+    Snd.cut(0.5); camEvent('cut', it.x, by, dx, dy);
+    G.hubPending = { fn: it.act, t: 0.25 };
+    return;
+  }
+}
+function updateHub(dt) {
+  G.hubT += dt;
+  for (const it of hubItems) {
+    it.t += dt;
+    // "saltan" desde abajo con resorte y quedan flotando
+    const k = springStep(it.t - it.delay, 2.3, 0.55);
+    it.y = it.sy + (it.ty - it.sy) * k; it.x = it.tx;
+    if (it.kick != null) { it.kick += dt; it.x += Math.sin(it.kick * 40) * 3 * Math.max(0, 1 - it.kick / 0.35); }
+  }
+  if (G.hubPending) { G.hubPending.t -= dt; if (G.hubPending.t <= 0) { const f = G.hubPending.fn; G.hubPending = null; if (f) f(); } }
+}
+function drawHubItems(g) {
+  for (const it of hubItems) {
+    if (!it.alive) continue;
+    const by = it.y + Math.sin(it.t * 2 + it.tx) * 2, gs = it.R * 3.2 * (1 + 0.08 * Math.sin(G.rt * 3 + it.tx));
+    g.imageSmoothingEnabled = true; g.globalAlpha = 0.5; g.drawImage(colorGlow(it.col), it.x - gs / 2, by - gs / 2, gs, gs); g.globalAlpha = 1; g.imageSmoothingEnabled = false;
+    drawSprite(g, it.cv, it.cx, it.cy, it.x, by, Math.sin(it.t * 1.3 + it.tx) * 0.12);
+    const ly = by + it.R + 4;
+    drawText(g, it.label, it.x, ly, 1, it.col, 'center');
+    if (it.sub) { const ok = !it.can || it.can(); drawText(g, it.sub(), it.x, ly + 8, 1, ok ? '#ffffff' : '#ff6a6a', 'center'); }
+    if (it.badge) { const b = it.badge(); if (b) { const s2 = 1 + 0.12 * Math.sin(G.rt * 6); drawText(g, b, it.x + it.R, by - it.R - 4, 1, '#5dff7a', 'center', CFG.colors.shadow, s2); } }
+  }
+}
+function drawHubScreen(g) {
+  const C = CFG.colors, E = PROF.eco;
+  // monedero arriba: pepitas y plata
+  const pc = BIZ.pepita.cv, gb = 1 + 0.3 * (1 - springStep(G.goldT || 9, 4.5, 0.3)), cb = 1 + 0.35 * (1 - springStep(G.cashT || 9, 4.5, 0.3));
+  drawSprite(g, pc, pc.width / 2, pc.height / 2, safe.l + 10, safe.t + 9, 0, 1.4, 1.4);
+  drawText(g, fmt(E.gold), safe.l + 18, safe.t + 6, 1, C.gold, 'left', C.shadow, gb);
+  G.cashDisp = (G.cashDisp == null ? E.cash : G.cashDisp + (E.cash - G.cashDisp) * 0.15);
+  if (Math.abs(G.cashDisp - E.cash) < 0.5) G.cashDisp = E.cash;
+  drawText(g, '$' + fmt(G.cashDisp), W - safe.r - 6, safe.t + 6, 1, '#5dff7a', 'right', C.shadow, cb);
+  // título y datos del panel
+  const T = { main: ['TU NEGOCIO', '#ffd400'], caja: ['CAJA NIVEL ' + E.reg, '#ffb040'], bolsa: ['BOLSA', '#ffd400'], mejorar: ['MEJORAR FRUTAS', '#5dff7a'], modos: ['¿COMO JUGAMOS?', '#ff6a8a'] }[G.hub];
+  let y = safe.t + 22;
+  drawText(g, T[0], W / 2, y, 2, T[1], 'center', C.shadow, springStep(G.hubT, 4, 0.4));
+  y += 16;
+  const line = (txt, col = '#d8ccf0') => { drawText(g, txt, W / 2, y, 1, col, 'center'); y += 9; };
+  if (G.hub === 'main') {
+    line('CORTA PARA ELEGIR', C.dim);
+    if (E.regCash >= 1) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 5); line('$' + fmt(E.regCash) + ' LISTOS PARA COBRAR', '#5dff7a'); g.globalAlpha = 1; }
+    else line('LA CAJA VENDE TUS PEPITAS SOLA', C.dim);
+  } else if (G.hub === 'caja') {
+    line('VENDE ' + regRate(E.reg).toFixed(1) + ' PEPITAS POR SEG');
+    line('A $' + regPrice(E.reg).toFixed(1) + ' CADA UNA');
+    const cap = regCap(E.reg), full = E.regCash >= cap - 0.5;
+    line('EN LA CAJA: $' + fmt(E.regCash) + ' / $' + fmt(cap), full ? CFG.colors.red : '#5dff7a');
+    xpBar(g, 20, y - 2, W - 40, E.regCash / cap, full ? CFG.colors.red : '#5dff7a'); y += 6;
+    if (full) line('¡LLENA! COBRA PARA QUE SIGA VENDIENDO', CFG.colors.red);
+    else line(fmt(E.gold) + ' PEPITAS ESPERANDO EN LA BOLSA', C.dim);
+  } else if (G.hub === 'bolsa') {
+    const pc2 = BIZ.pepita.cv; drawSprite(g, pc2, pc2.width / 2, pc2.height / 2, W / 2 - textW(fmt(E.gold), 3) / 2 - 10, y + 7, 0, 2, 2);
+    drawText(g, fmt(E.gold), W / 2 + 6, y, 3, C.gold, 'center'); y += 20;
+    line('VALEN ~$' + fmt(E.gold * regPrice(E.reg)));
+    line('LA CAJA VENDE ' + regRate(E.reg).toFixed(1) + ' POR SEG', C.dim);
+    const secs = E.gold / regRate(E.reg); line('SE VACIA EN ~' + (secs < 60 ? Math.ceil(secs) + ' SEG' : Math.ceil(secs / 60) + ' MIN'), C.dim);
+    line('LAS PEPITAS NUNCA SE PIERDEN', '#5dffb0');
+    line('GANADAS EN TOTAL: ' + fmt(E.total), C.dim);
+  } else if (G.hub === 'mejorar') {
+    line('CORTA UNA FRUTA PARA MEJORARLA', C.dim);
+    line('CADA NIVEL: +50% PEPITAS AL CORTARLA', C.dim);
+  } else if (G.hub === 'modos') line('CORTA UNA PARA EMPEZAR', C.dim);
 }
 
 // ---------------------------------------------------------------- LOGROS
@@ -1200,6 +1444,7 @@ function trySegment(sx0, sy0, sx1, sy1, dt) {
   const len = Math.hypot(sx1 - sx0, sy1 - sy0);
   if (dt <= 0 || len / dt < CFG.swipe.minSpeed) return;
   const [x0, y0] = toWorld(sx0, sy0), [x1, y1] = toWorld(sx1, sy1);
+  if (G.state === 'hub') { tryCutHub(x0, y0, x1, y1); return; }
   if (G.mode === 'mutante') { if (G.state === 'play') tryCutMutants(x0, y0, x1, y1); return; }
   tryPopMB(x0, y0, x1, y1);
   if (isRelax()) tryCutBubbles(x0, y0, x1, y1);
@@ -1227,6 +1472,7 @@ function cutFruit(f, x0, y0, x1, y1, rel, t) {
   const fam = f.fam, recut = f.gen > 0;
   if (fam && !(def.crack && f.gen === 0 && f.hits === 1)) { fam.cuts++; if (!perfect) fam.perfect = false; }
   if (playing && final && f.gen === 0) missionEvent('fruit');
+  if (playing) { const EC = CFG.eco, base = (EC.gold[f.kind] || 1) * fruitMult(f.kind); earnGold(f.x, f.y, base * Math.pow(EC.genDecay, f.gen) * (relax ? EC.relax : 1)); }
   if (playing && perfect) { G.perfects++; missionEvent('perfect'); tip('perfect'); }
   if (relax && playing) { G.trozos++; G.trozosT = 0; missionEvent('trozos'); if (final && f.gen === 0) G.fruitsCut++; }
   else if (playing) {
@@ -1344,6 +1590,7 @@ function checkFamily(fam, x, y) {
   const Sp = CFG.split, perf = fam.perfect;
   const bonus = Math.round(Sp.picaditoEach * fam.cuts * (perf ? Sp.perfectMult : 1) * multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1));
   addScore(bonus, 'picaditos');
+  earnGold(x, y, CFG.eco.picadito);
   G.picaditos++; if (perf) G.picPerf++; missionEvent('picadito'); tip('picadito');
   spawnBubble(x, y - 8, '¡PICADITO!', true);
   popup(x, y + 6, '+' + bonus, CFG.colors.gold, 1);
@@ -1499,6 +1746,7 @@ function evaluateMulti() {
   const m = multiplier() * (G.glotonT > 0 ? CFG.gloton.mult : 1);
   const bonus = (n >= 4 ? CFG.multicut.bigBonusEach * Math.min(n, CFG.multicut.cap) : CFG.multicut.bonus[n]) * m;
   addScore(bonus, 'combos');
+  earnGold(stroke.lx, stroke.ly, CFG.eco.combo * n);
   missionEvent('combo', n); tip('combo');
   G.bestMulti = Math.max(G.bestMulti, n);
   const x = stroke.lx, y = stroke.ly, name = NAMES[Math.min(n, 4)];
@@ -1751,6 +1999,16 @@ const Snd = {
     this.tone(300 * k, 0.1, 'sine', 0.14, 900 * k, 0.05);
     this.hiss(0.18, 0.18, 420, 900, 'bandpass', 4);
   },
+  pepita() {   // "tin" suave que sube de tono si juntás varias seguidas
+    if (!this.ac) return;
+    const t = this.ac.currentTime; if (t - (this.pepLast || 0) < 0.035) return;
+    this.pepStep = t - (this.pepLast || 0) < 0.45 ? Math.min((this.pepStep || 0) + 1, 9) : 0; this.pepLast = t;
+    const scale = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21], f = 1046 * Math.pow(2, scale[this.pepStep] / 12);
+    this.tone(f, 0.09, 'sine', 0.07); this.tone(f * 2, 0.05, 'triangle', 0.025, 0, 0.012);
+  },
+  coin() { if (!this.ac) return; const t = this.ac.currentTime; if (t - (this.coinLast || 0) < 0.04) return; this.coinLast = t; this.tone(1568 + rand(-40, 40), 0.06, 'square', 0.04); },
+  kaching() { this.hiss(0.06, 0.25, 6000, 4000, 'highpass', 1); [1319, 1760, 2093].forEach((f, k) => this.tone(f, 0.25, 'triangle', 0.12, 0, 0.04 + k * 0.05)); this.tone(220, 0.15, 'sine', 0.2, 110); },
+  hubPop() { [392, 523, 659].forEach((f, k) => this.tone(f, 0.08, 'sine', 0.07, f * 1.5, k * 0.06)); },
   puf() { this.hiss(0.3, 0.3, 1800, 200, 'lowpass', 1); this.tone(240, 0.25, 'sine', 0.3, 60); this.tone(720, 0.12, 'triangle', 0.1, 1400, 0.02); },
   go() { this.tone(784, 0.1, 'square', 0.14); this.tone(1568, 0.25, 'square', 0.12, 0, 0.08); },
   setVol() { if (this.out) this.out.gain.value = this.muted ? 0 : 0.35 * PROF.settings.vol; },
@@ -1840,7 +2098,7 @@ function physics(dt) {
 
 function update(rdt) {
   G.rt += rdt;
-  const active = ['play', 'finale', 'title', 'coleccion', 'stats', 'logros', 'ajustes'].includes(G.state);
+  const active = ['play', 'finale', 'title', 'coleccion', 'stats', 'logros', 'ajustes', 'hub'].includes(G.state);
   S.ts = active ? updateTimeScale(rdt) : 1;
   const wdt = rdt * S.ts;
   Snd.setSlow(S.ts);
@@ -1856,7 +2114,9 @@ function update(rdt) {
   if (banner) { banner.t += rdt; if (banner.t >= banner.life) banner = null; }
   if (!toastCur && toasts.length) toastCur = toasts.shift();
   if (toastCur) { toastCur.t += rdt; if (toastCur.t >= toastCur.life) toastCur = null; }
-  G.lifeT += rdt; G.screenT = (G.screenT || 0) + rdt; G.countT = (G.countT || 0) + rdt;
+  G.lifeT += rdt; G.screenT = (G.screenT || 0) + rdt; G.countT = (G.countT || 0) + rdt; G.goldT = (G.goldT || 0) + rdt; G.cashT = (G.cashT || 0) + rdt;
+  updateNuggets(rdt);
+  ecoSaveT += rdt; if (ecoSaveT > 1) { ecoSaveT = 0; ecoTick(); if (Math.random() < 0.34) saveProfile(); }
   if (trans) { trans.t += rdt; if (!trans.fired && trans.t >= 0.2) { trans.fired = true; trans.fn(); G.screenT = 0; } if (trans.t >= 0.42) trans = null; }
   if (G.state === 'finale' && G.mode === 'mutante') updateMutants(rdt * 0.5);
   if (G.state === 'play' || G.state === 'finale') G.playTime += rdt;
@@ -1870,6 +2130,9 @@ function update(rdt) {
   while (trail.length && tNow - trail[0].t > CFG.swipe.trailLife) trail.shift();
 
   switch (G.state) {
+    case 'hub':
+      updateHub(rdt);
+      break;
     case 'coleccion': case 'stats': case 'logros': case 'ajustes':
     case 'title':
       G.spawnT -= wdt;
@@ -2047,6 +2310,7 @@ function drawWorld(g) {
     g.globalCompositeOperation = 'source-over'; g.imageSmoothingEnabled = false; g.globalAlpha = 1;
   }
   if (muts.length) drawMutants(g);
+  if (G.state === 'hub') drawHubItems(g);
   drawFlashes(g);
   for (const p of parts) {
     g.globalAlpha = Math.min(1, p.life * 3); g.fillStyle = p.col;
@@ -2197,7 +2461,13 @@ function iconBtns(g, withPause) {
   }
 }
 
+function drawGoldHud(g) {
+  const pc = BIZ.pepita.cv, [x, y] = goldHudPos(), b = 1 + 0.35 * (1 - springStep(G.goldT || 9, 4.5, 0.3));
+  drawSprite(g, pc, pc.width / 2, pc.height / 2, x, y, 0, 1.3 * b, 1.3 * b);
+  drawText(g, '+' + fmt(G.goldRunDisp || 0), x - 7, y - 2, 1, CFG.colors.gold, 'right', CFG.colors.shadow, b);
+}
 function drawHud(g) {
+  drawGoldHud(g);
   if (G.mode === 'mutante') {
     const t = safe.t + 4, l = safe.l + 4;
     drawText(g, 'GEN ' + G.mutGen, l, t, 2, '#b06aff');
@@ -2351,29 +2621,27 @@ function drawTitle(g) {
     btns.push({ x: 4, y: y - 2, w: W - 8, h: 9, act: () => rerollMission(i) });
     y += 9;
   });
-  // botones de modo (2x2) + colección / estadísticas
-  const bw = Math.floor((W - 20) / 2), bh = 19, by = Math.max(y + 10, H - safe.b - 98);
+  // botón principal: JUGAR. Lo demás queda chico, en segundo plano.
+  const E = PROF.eco, by = Math.max(y + 14, H - safe.b - 76);
   const newbie = onboardStage() === 0 && PROF.games.relax === 0;
-  if (newbie) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 5); drawText(g, 'TOCA CLASICO PARA EMPEZAR', W / 2, by - 10, 1, '#ffffff', 'center'); g.globalAlpha = 1; }
-  else if (by - 10 > y + 4) drawText(g, 'CORTA FRUTAS A CUCHARAZOS', W / 2, by - 10, 1, C.dim, 'center');
-  const playedToday = PROF.daily.last === dateKey();
-  button(g, 8, by, bw, bh, 'CLASICO', () => go(() => startMode('classic')), C.gold, 2);
-  button(g, 12 + bw, by, bw, bh, 'RELAX', () => go(() => startMode('relax')), '#9af0ff', 2);
-  button(g, 8, by + bh + 4, bw, bh, '3 VIDAS', () => go(() => startMode('vidas')), '#ff7a9a', 2);
-  button(g, 12 + bw, by + bh + 4, bw, bh, playedToday ? 'DIARIO✓' : 'DIARIO', () => go(() => startMode('daily')), '#5dffb0', 2);
-  const my = by + (bh + 4) * 2;
-  button(g, 8, my, W - 16, 15, (g2, bx, by2, bw2) => {
-    drawText(g2, 'MUTANTE', W / 2 - 8, by2 + 5, 1, '#b06aff', 'center');
-    const hue = (G.rt * 90) % 360; drawText(g2, 'LAB', W / 2 + 26, by2 + 5, 1, `hsl(${hue},100%,70%)`, 'center');
-  }, () => go(() => startMode('mutante')), '#b06aff');
-  const sy = my + 19, sw = Math.floor((W - 20) / 2);
+  if (E.regCash >= 1) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 4); drawText(g, '$' + fmt(E.regCash) + ' TE ESPERAN EN LA CAJA', W / 2, by - 11, 1, '#5dff7a', 'center'); g.globalAlpha = 1; }
+  else if (newbie) { g.globalAlpha = 0.6 + 0.4 * Math.sin(G.rt * 5); drawText(g, 'TOCA JUGAR PARA EMPEZAR', W / 2, by - 11, 1, '#ffffff', 'center'); g.globalAlpha = 1; }
+  const pulse = 1 + 0.04 * Math.sin(G.rt * 3);
+  button(g, 8, by, W - 16, 28, (g2, bx, by2, bw2, bh2) => {
+    drawText(g2, 'JUGAR', W / 2, by2 + 7, 3, C.gold, 'center', C.shadow, pulse);
+  }, () => go(() => openHub('main')), C.gold);
+  // monedero chiquito
+  const pc = BIZ.pepita.cv; drawSprite(g, pc, pc.width / 2, pc.height / 2, 12, by + 36, 0, 1.2, 1.2);
+  drawText(g, fmt(E.gold), 19, by + 34, 1, C.gold);
+  drawText(g, '$' + fmt(E.cash), W - 8, by + 34, 1, '#5dff7a', 'right');
+  const sy = by + 46, sw = Math.floor((W - 22) / 4) ;
   const openScreen = st => go(() => { G.state = st; });
-  button(g, 8, sy, sw, 13, 'COLECCION', () => { openScreen('coleccion'); if (PROF.newItems) { PROF.newItems = false; saveProfile(); } }, PROF.newItems ? C.gold : '#c8b8e8');
-  if (PROF.newItems) { const s2 = 1 + 0.15 * Math.sin(G.rt * 8); drawText(g, 'NUEVO', 8 + sw - 2, sy - 3, 1, '#ff4a8a', 'right', C.shadow, s2); }
   const nAch = Object.keys(PROF.ach).length;
-  button(g, 12 + sw, sy, sw, 13, 'LOGROS ' + nAch + '/' + ACHS.length, () => openScreen('logros'), '#c8b8e8');
-  button(g, 8, sy + 16, sw, 13, 'ESTADISTICAS', () => openScreen('stats'), '#c8b8e8');
-  button(g, 12 + sw, sy + 16, sw, 13, 'AJUSTES', () => openScreen('ajustes'), '#c8b8e8');
+  [['COLEC', () => { openScreen('coleccion'); if (PROF.newItems) { PROF.newItems = false; saveProfile(); } }, PROF.newItems ? C.gold : '#7a6a90'],
+   ['LOGROS', () => openScreen('logros'), '#7a6a90'], ['STATS', () => openScreen('stats'), '#7a6a90'], ['AJUSTES', () => openScreen('ajustes'), '#7a6a90']]
+    .forEach(([lab, act, col], i) => button(g, 8 + i * (sw + 2), sy, sw, 12, lab, act, col));
+  if (PROF.newItems) { const s2 = 1 + 0.15 * Math.sin(G.rt * 8); drawText(g, 'NUEVO', 8 + sw - 2, sy - 3, 1, '#ff4a8a', 'right', C.shadow, s2); }
+  drawText(g, nAch + '/' + ACHS.length, 8 + (sw + 2) + sw / 2, sy + 14, 1, '#5a4a70', 'center');
   drawText(g, 'V' + VERSION, W - safe.r - 4, safe.t + 20, 1, '#5a4a70', 'right');
   button(g, safe.l + 3, safe.t + 3, 30, 13, 'MENU', goMenu, '#c8b8e8');
   iconBtns(g, false);
@@ -2587,6 +2855,14 @@ function drawResults(g) {
     xpBar(g, 8, y + 7, W - 16, frac, C.gold);
     y += 15;
   }
+  // pepitas ganadas
+  {
+    const pc = BIZ.pepita.cv, v = Math.round((G.goldRun || 0) * clamp((G.resultsT - 0.5) / 0.8, 0, 1));
+    drawSprite(g, pc, pc.width / 2, pc.height / 2, 12, y + 2, 0, 1.3, 1.3);
+    drawText(g, '+' + fmt(v) + ' PEPITAS', 19, y, 1, CFG.colors.gold);
+    drawText(g, 'EN LA BOLSA: ' + fmt(PROF.eco.gold), W - 8, y, 1, C.dim, 'right');
+    y += 10;
+  }
   // misiones
   for (const m of PROF.missions) { missionLine(g, m, y); y += 9; }
   const by = Math.max(y + 4, Math.min(H - safe.b - 24, y + 14)), bw = Math.floor((W - 16) / 3) - 3;
@@ -2594,7 +2870,7 @@ function drawResults(g) {
     const md = G.mode;
     button(g, 6, by, bw, 18, 'OTRA', () => go(() => startMode(md)), C.gold, 2);
     button(g, 6 + bw + 4, by, bw, 18, 'GUARDAR', saveArt, '#8af0ff');
-    button(g, 6 + (bw + 4) * 2, by, bw, 18, 'INICIO', () => go(goTitle), '#c8b8e8');
+    button(g, 6 + (bw + 4) * 2, by, bw, 18, 'SALIR', () => go(() => { goTitle(); openHub('main'); }), '#c8b8e8');
   }
 }
 
@@ -2618,12 +2894,14 @@ function render() {
   else if (G.state === 'coleccion') drawCollection(ctx);
   else if (G.state === 'stats') drawStats(ctx);
   else if (G.state === 'logros') drawAchievements(ctx);
+  else if (G.state === 'hub') drawHubScreen(ctx);
   else if (G.state === 'ajustes') drawSettings(ctx);
   else if (G.state === 'play' || G.state === 'finale' || G.state === 'paused') drawHud(ctx);
   if (G.state !== 'paused') drawBanner(ctx);
   if (G.state === 'paused') drawPause(ctx);
   if (G.state === 'results') drawResults(ctx);
   drawCountdown(ctx);
+  drawNuggets(ctx);
   drawToast(ctx);
   drawTransition(ctx);
 }
@@ -2641,7 +2919,8 @@ window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 resize();
 refreshMissions();
-window.__cz = { get muts() { return muts; }, PROF, MISSIONS, missionEvent, refreshMissions, goTitle, startMode, equip, grantXp, get bubbles() { return bubbles; }, spawnBubble, get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
+{ const sold = ecoTick(); saveProfile(); if (sold >= 1) toast('MIENTRAS NO ESTABAS', 'LA CAJA VENDIO ' + fmt(sold) + ' PEPITAS', '#5dff7a'); }
+window.__cz = { openHub, ecoTick, get hubItems() { return hubItems; }, get nuggets() { return nuggets; }, get muts() { return muts; }, PROF, MISSIONS, missionEvent, refreshMissions, goTitle, startMode, equip, grantXp, get bubbles() { return bubbles; }, spawnBubble, get MB() { return MB; }, get stroke() { return stroke; }, get trail() { return trail; }, G, S, CAM, CFG, fruits, spawnFruit, startGame, trySegment, toWorld, camEvent, get W() { return W; }, get H() { return H; }, get P() { return P; }, showResults, parts, drips };
 requestAnimationFrame(frame);
 })();
 </script>
