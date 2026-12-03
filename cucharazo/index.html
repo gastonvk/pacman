@@ -33,7 +33,7 @@
 //  CONFIGURACIÓN — todo lo ajustable está acá
 //  Tamaños en "pixeles de arte" (la pantalla mide ~180 de ancho).
 // =====================================================================
-const VERSION = '3.0';
+const VERSION = '3.1';
 const CFG = {
   roundTime: 60,
   internalWidth: 180,
@@ -82,9 +82,10 @@ const CFG = {
     upgradeKinds: ['naranja', 'manzana', 'banana', 'frutilla', 'kiwi', 'uva', 'coco', 'sandia', 'mango'],
   },
   // MODO MUTANTE (laboratorio): todo flota sin gravedad; cortar = dividirse en 2 cosas nuevas o explotar.
-  // split = chance de dividirse según cuántas cosas quedan en pantalla [≤2, 3, 4, 5+] → se mantiene entre 4 y 6.
-  // decay = cuánto baja esa chance por cada generación (llegar lejos cuesta cada vez más)
-  mutante: { split: [0.88, 0.7, 0.45, 0.15], decay: 0.012, minFactor: 0.55, easter: 0.04, size: 9, scale: 1.7 },
+  // Generación indefinida, todo por probabilidad: cada corte tiene 50% de dividirse en 2 y 50% de explotar.
+  // Si hay más de 'comfort' en pantalla, la chance de dividirse baja de a poco (nunca llega a 0):
+  //   chance = base / (1 + (en pantalla - comfort) × falloff)  →  7: 38%, 8: 31%, 10: 23%...
+  mutante: { base: 0.5, comfort: 6, falloff: 0.3, easter: 0.04, size: 9, scale: 1.7 },
   // MODO 3 VIDAS: sin reloj; se cae una fruta entera = perdés una vida. La dificultad sube con el tiempo jugado.
   vidas: { lives: 3, rampTime: 90 },
   // Oleadas diseñadas (fila, arco, lluvia, cruce, sandía gigante) mezcladas con las al azar
@@ -289,7 +290,7 @@ const TIPS = {
   vidas:    ['MODO 3 VIDAS', 'SI SE CAE UNA FRUTA, PERDES UNA'],
   daily:    ['DESAFIO DIARIO', 'LAS MISMAS FRUTAS PARA TODOS HOY'],
   relax:    ['MODO RELAX', 'CORTA LOS PEDACITOS UNA Y OTRA VEZ'],
-  mutante:  ['LABORATORIO MUTANTE', 'CORTA Y DESCUBRI QUE APARECE'],
+  mutante:  ['LABORATORIO MUTANTE', '50% SE DIVIDE, 50% EXPLOTA'],
 };
 function defaultProfile() {
   return { v: 1, xp: 0, level: 1, games: { classic: 0, relax: 0, vidas: 0, daily: 0, mutante: 0 }, best: { vidas: 0, mutante: 0 },
@@ -992,9 +993,10 @@ function bestForMode() {
 }
 
 // ---------------------------------------------------------------- MUTANTE
+function splitChance(n) { const MU = CFG.mutante; return MU.base / (1 + Math.max(0, n - MU.comfort) * MU.falloff); }
 function mutColor(m) { return m.sp === 'fruta' ? DEFS[m.kind].juice : m.sp === 'burbuja' ? CFG.colors.bubble : MUTS[m.sp].col; }
 function updateMutants(dt) {
-  const top = safe.t + 34, bot = H - safe.b - 8;
+  const top = safe.t + 58, bot = H - safe.b - 8;
   for (const m of muts) {
     m.t += dt;
     if (m.home) {   // la primera fruta sube y frena en el centro
@@ -1029,10 +1031,9 @@ function tryCutMutants(x0, y0, x1, y1) {
 function mutCut(m, dx, dy) {
   const i = muts.indexOf(m); if (i < 0) return;
   muts.splice(i, 1);
-  const MU = CFG.mutante, c = muts.length, col = mutColor(m);
-  // cuantas más cosas en pantalla, más chance de que explote: se mantiene entre 4 y 6
-  const base = c <= 2 ? MU.split[0] : c === 3 ? MU.split[1] : c === 4 ? MU.split[2] : MU.split[3];
-  const pSplit = m.gen === 0 ? 1 : base * Math.max(MU.minFactor, 1 - m.gen * MU.decay);
+  const MU = CFG.mutante, col = mutColor(m);
+  // 50% y 50%; con mucha gente en pantalla la chance de dividirse baja suave (la primera fruta siempre se divide)
+  const pSplit = m.gen === 0 ? 1 : splitChance(muts.length + 1);
   flash(m.x, m.y, dx, dy, m.R, col);
   juice(m.x, m.y, col, 12, 70, dx, dy);
   splat(m.x, m.y, col, 4, dx, dy);
@@ -2114,6 +2115,7 @@ function update(rdt) {
   if (banner) { banner.t += rdt; if (banner.t >= banner.life) banner = null; }
   if (!toastCur && toasts.length) toastCur = toasts.shift();
   if (toastCur) { toastCur.t += rdt; if (toastCur.t >= toastCur.life) toastCur = null; }
+  G.chanceT = (G.chanceT || 0) + rdt;
   G.lifeT += rdt; G.screenT = (G.screenT || 0) + rdt; G.countT = (G.countT || 0) + rdt; G.goldT = (G.goldT || 0) + rdt; G.cashT = (G.cashT || 0) + rdt;
   updateNuggets(rdt);
   ecoSaveT += rdt; if (ecoSaveT > 1) { ecoSaveT = 0; ecoTick(); if (Math.random() < 0.34) saveProfile(); }
@@ -2473,6 +2475,14 @@ function drawHud(g) {
     drawText(g, 'GEN ' + G.mutGen, l, t, 2, '#b06aff');
     drawText(g, 'EN PANTALLA ' + muts.length, l, t + 13, 1, CFG.colors.dim);
     drawText(g, 'RECORD GEN ' + PROF.best.mutante, l, t + 22, 1, CFG.colors.dim);
+    // la apuesta: chance actual de que el próximo corte se divida
+    if (muts.length && !(muts.length === 1 && muts[0].gen === 0)) {
+      const pc = Math.round(splitChance(muts.length) * 100), col = pc >= 50 ? '#5dff7a' : pc >= 35 ? '#ffd400' : '#ff6a4a';
+      const b = 1 + 0.25 * (1 - springStep(G.chanceT || 9, 4, 0.35));
+      if (pc !== G.lastChance) { G.lastChance = pc; G.chanceT = 0; }
+      drawText(g, 'DIVIDE ' + pc + '%', W / 2, t + 33, 2, col, 'center', CFG.colors.shadow, b);
+      drawText(g, 'EXPLOTA ' + (100 - pc) + '%', W / 2, t + 45, 1, CFG.colors.dim, 'center');
+    }
     iconBtns(g, true);
     return;
   }

@@ -13,7 +13,7 @@ Sitio con dos juegos web para iPhone (Safari), cada uno en un solo `index.html` 
 - **3 Vidas:** sin reloj; si se te cae una fruta entera o cortás la bola 8, perdés una vida.
 - **Diario:** las mismas frutas para todos ese día (azar con semilla de la fecha), récord del día y racha de días.
 - **Relax:** sin reloj ni bombas, poca gravedad, cada fruta se pica hasta 5 veces.
-- **Mutante (laboratorio):** una fruta flota en el centro; cada corte la divide en 2 criaturas nuevas o la hace explotar (no se sabe cuál). La población se mantiene entre 4 y 6 y llegar lejos cuesta cada vez más. Tiene un secreto.
+- **Mutante (laboratorio):** una fruta flota en el centro; cada corte la divide en 2 criaturas nuevas o la hace explotar (no se sabe cuál). Cada corte: 50% se divide, 50% explota; con más de 6 en pantalla la chance de dividirse baja de a poco. Generación indefinida. Tiene un secreto.
 
 **Economía (tu negocio)**
 - Cada corte da **pepitas de oro**: el primer corte de una fruta da más y cada re-corte da la mitad que el anterior. Las pepitas van a la **bolsa** y nunca se pierden.
