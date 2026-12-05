@@ -1,6 +1,6 @@
 # Juegos 🎮
 
-Sitio con dos juegos web para iPhone (Safari), cada uno en un solo `index.html` sin librerías externas.
+Sitio con dos juegos web para iPhone (Safari) y PC, cada uno en un solo `index.html` sin librerías externas.
 
 - **`/`** — menú para elegir el juego (muestra versión, récord y nivel).
 - **`/queso-feroz/`** — Queso Feroz: laberinto neón, un ratón junta quesos y escapa de los gatos.
