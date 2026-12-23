@@ -15,6 +15,12 @@ Sitio con dos juegos web para iPhone (Safari) y PC, cada uno en un solo `index.h
 - **Relax:** sin reloj ni bombas, poca gravedad, cada fruta se pica hasta 5 veces.
 - **Mutante (laboratorio):** una fruta flota en el centro; cada corte la divide en 2 criaturas nuevas o la hace explotar (no se sabe cuál). Cada corte: 50% se divide, 50% explota; con más de 6 en pantalla la chance de dividirse baja de a poco. Generación indefinida. Tiene un secreto.
 
+**Sensación del corte**
+- "Perfecto" se mide con la línea del trazo: si pasa por el centro de la fruta (25 % del radio), cuenta.
+- Los pedazos destellan y gotean jugo, los cortes fuertes tienen una pausa mínima y los cortes seguidos arman una melodía.
+- Una barrita debajo de RACHA muestra cuánto falta para perderla; la bola 8 avisa con un latido grave al salir.
+- Al volver de la pausa hay una cuenta 3-2-1 (menos en Relax y Mutante).
+
 **Economía (tu negocio)**
 - Cada corte da **pepitas de oro**: el primer corte de una fruta da más y cada re-corte da la mitad que el anterior. Las pepitas van a la **bolsa** y nunca se pierden.
 - La **caja registradora** vende pepitas por segundo y las convierte en **plata** (también mientras no jugás, hasta 8 h). Tiene un tope: hay que pasar a cobrar.
